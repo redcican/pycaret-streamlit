@@ -38,6 +38,12 @@ swift test -c release -Xswiftc -enable-testing
 - Models are saved as `.eidomodel` files. Pickle files from the original app cannot be opened.
 - Old `.xls` files need to be saved as `.xlsx` first.
 
+## Accuracy check
+
+On identical splits of the Elongation sample, linear regression, ridge and Bayesian ridge give the same average R² as scikit-learn to three decimals. `testAccuracyMatchesReference` compares twelve models with scikit-learn averages measured on other random splits.
+
+The `PB` column in that sample is the row number divided by 1000. Without it, the models score about zero, so do not read the sample's scores as real predictive skill.
+
 ## Code layout
 
 - `Sources/EidoCore`: the engine, with no user interface code.
