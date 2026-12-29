@@ -1,0 +1,344 @@
+import SwiftUI
+import Charts
+import EidoCore
+
+/// Runs a slow computation off the main thread, and again whenever its key changes.
+struct Computed<Value, Content: View>: View {
+    let key: String
+    let work: () throws -> Value
+    @ViewBuilder let content: (Value) -> Content
+    @State private var value: Value?
+    @State private var failure: String?
+    var body: some View {
+        Group {
+            if let value { content(value) }
+            else if let failure { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
+            else { HStack { ProgressView().controlSize(.small); Text("Calculating").foregroundStyle(.secondary) }.frame(maxWidth: .infinity, minHeight: 160) }
+        }
+        .task(id: key) {
+            value = nil; failure = nil
+            let job = Task.detached(priority: .userInitiated) { [work] in Result { try work() } }
+            let r = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+            if Task.isCancelled { return }
+            switch r { case .success(let v): value = v; case .failure(let e): failure = e.localizedDescription }
+        }
+    }
+}
+
+struct AnalyzeScreen: View {
+    @Environment(Store.self) private var store
+    var body: some View {
+        if let e = store.experiment {
+            if let m = store.current { AnalyzeBody(e: e, m: m).id(m.id) }
+            else { EmptyPrompt(title: "Train a model first", text: "Analysis explains the model you select in Train.", icon: "cpu", action: "Go to Train") { store.section = .train } }
+        } else { NeedsSetup() }
+    }
+}
+private enum Plot: String, CaseIterable, Identifiable {
+    case actual = "Actual and predicted", residuals = "Residuals", errors = "Error distribution", cooks = "Influential rows (Cook's distance)"
+    case roc = "ROC curve", pr = "Precision and recall", threshold = "Decision threshold", confusion = "Confusion matrix", report = "Class report", calibration = "Calibration", boundary = "Decision boundary", radviz = "Feature pull (RadViz)"
+    case learning = "Learning curve", validation = "Validation curve", elimination = "Feature elimination", pca = "Data map (PCA)", tsne = "Data map (t-SNE)"
+    var id: String { rawValue }
+    static let regression: [Plot] = [.actual, .residuals, .errors, .cooks, .learning, .validation, .elimination, .pca, .tsne]
+    static let classification: [Plot] = [.confusion, .report, .roc, .pr, .threshold, .calibration, .boundary, .radviz, .learning, .validation, .elimination, .pca, .tsne]
+    var note: String {
+        switch self {
+        case .actual: return "Holdout rows close to the dashed line were predicted well."
+        case .residuals: return "Errors should scatter evenly around zero."
+        case .errors: return "How far holdout predictions were from the truth."
+        case .cooks: return "Rows with tall values pull a linear fit strongly and deserve a check."
+        case .roc: return "Curves nearer the top left separate the classes better."
+        case .pr: return "Most useful when the class you care about is rare."
+        case .threshold: return "What changes as you demand more certainty before saying yes."
+        case .confusion: return "Rows are the true class and columns the predicted class."
+        case .report: return "Scores for each class on holdout rows."
+        case .calibration: return "On the dashed line, a 70% prediction is right 70% of the time."
+        case .boundary: return "The same model refitted on two principal components, so it is a sketch and not the exact model."
+        case .radviz: return "Each feature pulls rows toward its place on the circle."
+        case .learning: return "If the validation line is still improving at the right, more data should help."
+        case .validation: return "How one setting changes the score. A wide gap between lines means overfitting."
+        case .elimination: return "The score as the weakest features are removed."
+        case .pca, .tsne: return "Rows that are alike appear close together."
+        }
+    }
+}
+private struct AnalyzeBody: View {
+    @Environment(Store.self) private var store
+    let e: Experiment, m: ModelEntry
+    @State private var plot = Plot.actual
+    @State private var tab = 0
+    var body: some View {
+        Screen {
+            HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "Holdout \(k.id)", value: number(m.model.testScores[k.id]), detail: m.cv.map { "CV \(number($0.mean[k.id])) ± \(number($0.std[k.id]))" }) } }
+            Picker("", selection: $tab) { Text("Performance").tag(0); Text("Explain").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
+            if tab == 0 {
+                Card(plot.rawValue, note: plot.note) {
+                    Picker("Chart", selection: $plot) { ForEach(e.objective.isClassification ? Plot.classification : Plot.regression) { Text($0.rawValue).tag($0) } }.frame(maxWidth: 380)
+                    PlotView(e: e, m: m.model, plot: plot).id(plot)
+                }
+            } else { ExplainPanel(e: e, m: m.model) }
+        }
+        .onAppear { if e.objective.isClassification && plot == .actual { plot = .confusion } }
+        .onChange(of: store.demoTab) { tab = store.demoTab }
+    }
+}
+private struct PlotView: View {
+    let e: Experiment, m: TrainedModel, plot: Plot
+    @State private var positive = 0
+    @State private var param = ""
+    private var groups: [String] { e.objective.isClassification ? e.yTrain.map { e.classes[Int($0)] } : tertiles }
+    private var tertiles: [String] {
+        let s = e.yTrain.sorted(), a = Stats.quantile(sorted: s, 1 / 3), b = Stats.quantile(sorted: s, 2 / 3)
+        return e.yTrain.map { $0 <= a ? "Low \(e.target)" : ($0 <= b ? "Middle \(e.target)" : "High \(e.target)") }
+    }
+    private var metric: Metric { e.metrics[0] }
+    var body: some View {
+        switch plot {
+        case .actual, .residuals: fit
+        case .errors: Computed(key: "err", work: { zip(e.yTest, m.output(e.Xtest).data).map { $1 - $0 } }) { Histogram(values: $0, label: "Prediction minus actual") }
+        case .cooks: Computed(key: "cook", work: { Diagnostics.cooks(e) }) { PointChart(points: $0, style: .scatter, x: "Training row", y: "Cook's distance") }
+        case .roc: Computed(key: "roc", work: { Diagnostics.roc(e.yTest, m.output(e.Xtest), e.classes) }) { PointChart(points: $0, x: "False positive rate", y: "True positive rate", unit: true, diagonal: "Chance", height: 360) }
+        case .pr: Computed(key: "pr", work: { Diagnostics.precisionRecall(e.yTest, m.output(e.Xtest), e.classes) }) { PointChart(points: $0, x: "Recall", y: "Precision", unit: true, height: 360) }
+        case .threshold, .calibration: perClass
+        case .confusion: confusion
+        case .report: report
+        case .boundary: Computed(key: "bound", work: { try Diagnostics.boundary(e, m.recipe) }) { BoundaryView(grid: $0, classes: e.classes) }
+        case .radviz: Computed(key: "rad", work: { Diagnostics.radViz(e.XtrainRaw, groups, e.prep.featureNames) }) { RadVizView(points: $0.points, anchors: $0.anchors) }
+        case .learning: Computed(key: "learn", work: { try Diagnostics.learningCurve(e, m.recipe, metric) }) { PointChart(points: $0, x: "Training rows", y: metric.id) }
+        case .validation: validation
+        case .elimination: elimination
+        case .pca: Computed(key: "pca", work: { Diagnostics.pcaMap(e.XtrainRaw, groups) }) { PointChart(points: $0, style: .scatter, x: "Component 1", y: "Component 2", height: 400) }
+        case .tsne: Computed(key: "tsne", work: { Diagnostics.tsneMap(e.XtrainRaw, groups) }) { PointChart(points: $0, style: .scatter, x: "Dimension 1", y: "Dimension 2", height: 400) }
+        }
+    }
+    private var fit: some View {
+        Computed(key: "fit", work: { () -> [CurvePoint] in
+            let a = m.output(e.XtrainRaw).data, b = m.output(e.Xtest).data, y1 = e.yTrain, y2 = e.yTest, res = plot == .residuals
+            let tr = y1.indices.map { CurvePoint(id: $0, x: res ? a[$0] : y1[$0], y: res ? y1[$0] - a[$0] : a[$0], band: 0, series: "Training") }
+            return tr + y2.indices.map { CurvePoint(id: y1.count + $0, x: res ? b[$0] : y2[$0], y: res ? y2[$0] - b[$0] : b[$0], band: 0, series: "Holdout") }
+        }) { PointChart(points: $0, style: .scatter, x: plot == .residuals ? "Predicted \(e.target)" : "Actual \(e.target)", y: plot == .residuals ? "Actual minus predicted" : "Predicted \(e.target)", diagonal: plot == .actual ? "Perfect prediction" : nil, height: 400) }
+    }
+    @ViewBuilder private var perClass: some View {
+        let k = e.classes.count == 2 && positive == 0 ? 1 : positive
+        Picker("Class", selection: Binding(get: { k }, set: { positive = $0 })) { ForEach(e.classes.indices, id: \.self) { Text(e.classes[$0]).tag($0) } }.fixedSize()
+        if plot == .threshold { Computed(key: "thr\(k)", work: { Diagnostics.threshold(e.yTest, m.output(e.Xtest), positive: k) }) { PointChart(points: $0, x: "Probability needed", y: "Share", unit: true) } }
+        else { Computed(key: "cal\(k)", work: { Diagnostics.calibration(e.yTest, m.output(e.Xtest), positive: k) }) { PointChart(points: $0, x: "Predicted probability", y: "Actual share", unit: true, diagonal: "Perfectly calibrated", height: 360) } }
+    }
+    private func matrix() -> [[Int]] { Metrics.confusion(e.yTest, Metrics.labels(m.output(e.Xtest)), classes: e.classes.count) }
+    private var confusion: some View {
+        Computed(key: "conf", work: { matrix() }) { c in
+            HeatGrid(rows: e.classes, cols: e.classes, text: { "\(c[$0][$1])" }, color: { i, j in Color.series[0].opacity(0.05 + 0.75 * Double(c[i][j]) / Double(max(1, c[i].reduce(0, +)))) }, cell: 78)
+        }
+    }
+    private var report: some View {
+        Computed(key: "rep", work: { Metrics.report(matrix()) }) { r in
+            Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 8) {
+                GridRow { Text("Class"); Text("Precision"); Text("Recall"); Text("F1"); Text("Rows") }.font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(r.indices, id: \.self) { i in GridRow { Text(e.classes[i]); Text(number(r[i].precision)); Text(number(r[i].recall)); Text(number(r[i].f1)); Text("\(r[i].support)") }.monospacedDigit() }
+            }
+        }
+    }
+    @ViewBuilder private var validation: some View {
+        if case .single(let id, let base) = m.recipe, let a = Catalog.find(id, e.objective), let first = a.space.first {
+            let s = a.space.first { $0.id == param } ?? first
+            Picker("Setting", selection: Binding(get: { s.id }, set: { param = $0 })) { ForEach(a.space) { Text($0.label).tag($0.id) } }.fixedSize()
+            Computed(key: "val\(s.id)", work: { try Diagnostics.validationCurve(e, id, base, s, metric) }) { PointChart(points: $0, x: s.label, y: metric.id, logX: s.isLog) }
+        } else { Text("This chart needs a single model that has adjustable settings.").foregroundStyle(.secondary) }
+    }
+    private var elimination: some View {
+        Computed(key: "rfe", work: { try Diagnostics.featureElimination(e, m.recipe, metric) }) { r in
+            PointChart(points: r.curve, x: "Features kept", y: metric.id)
+            Text("Most useful first: " + r.order.prefix(12).joined(separator: ", ")).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+private struct BoundaryView: View {
+    let grid: BoundaryGrid, classes: [String]
+    private func color(_ k: Int) -> Color { k < 8 ? Color.series[k] : .other }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Canvas { c, size in
+                let n = grid.size, w = size.width / Double(n), h = size.height / Double(n)
+                for i in 0..<n { for j in 0..<n { c.fill(Path(CGRect(x: Double(j) * w, y: size.height - Double(i + 1) * h, width: w + 0.5, height: h + 0.5)), with: .color(color(grid.cells[i * n + j]).opacity(0.22))) } }
+                for p in grid.points {
+                    let x = (p.x - grid.x.lowerBound) / (grid.x.upperBound - grid.x.lowerBound) * size.width, y = size.height - (p.y - grid.y.lowerBound) / (grid.y.upperBound - grid.y.lowerBound) * size.height
+                    let dot = Path(ellipseIn: CGRect(x: x - 4, y: y - 4, width: 8, height: 8))
+                    c.fill(dot, with: .color(color(classes.firstIndex(of: p.series) ?? 0))); c.stroke(dot, with: .color(.panel), lineWidth: 1)
+                }
+            }.frame(height: 420).clipShape(RoundedRectangle(cornerRadius: 8))
+            HStack(spacing: 14) { ForEach(classes.indices.prefix(8), id: \.self) { k in HStack(spacing: 5) { Circle().fill(color(k)).frame(width: 8, height: 8); Text(classes[k]).font(.caption) } } }
+        }
+    }
+}
+private struct RadVizView: View {
+    let points: [CurvePoint], anchors: [CurvePoint]
+    var body: some View {
+        let names = points.reduce(into: [String]()) { if !$0.contains($1.series) { $0.append($1.series) } }
+        VStack(alignment: .leading, spacing: 8) {
+            Canvas { c, size in
+                let r = min(size.width, size.height) / 2 - 36, mid = CGPoint(x: size.width / 2, y: size.height / 2)
+                func at(_ p: CurvePoint, _ k: Double = 1) -> CGPoint { CGPoint(x: mid.x + p.x * r * k, y: mid.y - p.y * r * k) }
+                c.stroke(Path(ellipseIn: CGRect(x: mid.x - r, y: mid.y - r, width: 2 * r, height: 2 * r)), with: .color(.secondary.opacity(0.4)))
+                for p in points { let q = at(p), k = names.firstIndex(of: p.series) ?? 0; c.fill(Path(ellipseIn: CGRect(x: q.x - 3.5, y: q.y - 3.5, width: 7, height: 7)), with: .color((k < 8 ? Color.series[k] : .other).opacity(0.7))) }
+                for a in anchors { c.draw(Text(a.series).font(.caption2), at: at(a, 1.1)) }
+            }.frame(height: 440)
+            HStack(spacing: 14) { ForEach(names.indices.prefix(8), id: \.self) { k in HStack(spacing: 5) { Circle().fill(Color.series[k]).frame(width: 8, height: 8); Text(names[k]).font(.caption) } } }
+        }
+    }
+}
+
+// MARK: - Explanations
+
+private struct ExplainPanel: View {
+    enum View_: String, CaseIterable { case bar = "Importance", swarm = "Beeswarm", heat = "Heatmap", spread = "Spread" }
+    let e: Experiment, m: TrainedModel
+    @State private var output = 0
+    @State private var kind = View_.bar
+    @State private var top = 10
+    @State private var row = 0
+    var body: some View {
+        HStack(spacing: 18) {
+            if e.objective.isClassification { Picker("Explain class", selection: $output) { ForEach(e.classes.indices, id: \.self) { Text(e.classes[$0]).tag($0) } }.fixedSize() }
+            IntRow(label: "Features shown", value: $top, range: 1...40).frame(width: 190)
+        }
+        Computed(key: "shap\(output)", work: { Explainer.shap(m, e.XtrainRaw.selectRows(Array(0..<min(200, e.XtrainRaw.rows))), background: e.XtrainRaw, output: output) }) { s in
+            Card("What the model relies on", note: "SHAP values for \(s.values.rows) training rows, in \(s.unit). \(s.exact ? "These are exact." : "These are estimated by sampling.")") {
+                Picker("", selection: $kind) { ForEach(View_.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+                switch kind {
+                case .bar: BarList(items: s.ranking.prefix(top).map { .init(id: $0.feature, name: s.features[$0.feature], value: $0.importance) })
+                case .swarm: Beeswarm(s: s, top: top)
+                case .heat: ShapHeat(s: s, top: top)
+                case .spread: ShapSpread(s: s, top: top)
+                }
+            }
+        }
+        Card("Why one row got its prediction") {
+            Stepper(value: $row, in: 0...max(0, e.Xtest.rows - 1)) { Text("Holdout row \(row + 1) of \(e.Xtest.rows)") }.fixedSize()
+            Computed(key: "one\(output)-\(row)", work: { Explainer.shap(m, e.Xtest.selectRows([row]), background: e.XtrainRaw, output: output, permutations: 40) }) { s in
+                let v = s.ranking.prefix(top), shown = v.reduce(0) { $0 + s.values[0, $1.feature] }, total = s.values.row(0).reduce(0, +)
+                Text("Average \(number(s.base)), this row \(number(s.base + total)) (\(s.unit)). Actual: \(e.objective.isClassification ? e.classes[Int(e.yTest[row])] : number(e.yTest[row])).").font(.callout)
+                BarList(items: v.map { .init(id: $0.feature, name: "\(s.features[$0.feature]) = \(number(s.inputs[0, $0.feature]))", value: s.values[0, $0.feature]) }
+                        + (s.features.count > top ? [.init(id: -1, name: "All other features", value: total - shown)] : []), signed: true)
+            }
+        }
+    }
+}
+private struct Beeswarm: View {
+    let s: Explanation, top: Int
+    var body: some View {
+        let r = Array(s.ranking.prefix(top))
+        let m = max(r.flatMap { q in s.values.column(q.feature).map(abs) }.max() ?? 1, 1e-12)
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(r, id: \.feature) { q in
+                HStack {
+                    Text(s.features[q.feature]).font(.caption).lineLimit(1).frame(width: 170, alignment: .trailing)
+                    Canvas { c, size in
+                        let v = s.values.column(q.feature), x = s.inputs.column(q.feature), lo = x.min() ?? 0, hi = max(x.max() ?? 1, lo + 1e-12)
+                        c.stroke(Path { $0.move(to: .init(x: size.width / 2, y: 0)); $0.addLine(to: .init(x: size.width / 2, y: size.height)) }, with: .color(.secondary.opacity(0.4)))
+                        var used = [Int: Int]()
+                        for i in v.indices {
+                            let px = size.width / 2 + v[i] / m * (size.width / 2 - 6), slot = Int(px / 4), n = used[slot, default: 0]
+                            used[slot] = n + 1
+                            let dy = Double((n + 1) / 2) * 3 * (n % 2 == 0 ? 1 : -1), y = min(size.height - 3, max(3, size.height / 2 + dy))
+                            c.fill(Path(ellipseIn: CGRect(x: px - 2.5, y: y - 2.5, width: 5, height: 5)), with: .color(Color.series[0].opacity(0.2 + 0.8 * (x[i] - lo) / (hi - lo))))
+                        }
+                    }.frame(height: 26)
+                }
+            }
+            Text("Each dot is a row. Right raises the prediction by up to \(number(m)), left lowers it. Darker dots have higher feature values.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+private struct ShapHeat: View {
+    let s: Explanation, top: Int
+    var body: some View {
+        let r = Array(s.ranking.prefix(top)), order = (0..<s.values.rows).sorted { s.values.row($0).reduce(0, +) < s.values.row($1).reduce(0, +) }
+        let m = max(r.flatMap { q in s.values.column(q.feature).map(abs) }.max() ?? 1, 1e-12)
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(r, id: \.feature) { q in
+                HStack {
+                    Text(s.features[q.feature]).font(.caption).lineLimit(1).frame(width: 170, alignment: .trailing)
+                    Canvas { c, size in
+                        let w = size.width / Double(max(1, order.count))
+                        for (k, i) in order.enumerated() { c.fill(Path(CGRect(x: Double(k) * w, y: 0, width: w + 0.5, height: size.height)), with: .color(.diverging(s.values[i, q.feature] / m))) }
+                    }.frame(height: 20)
+                }
+            }
+            Text("Rows run from the lowest prediction to the highest. Blue raises the prediction and red lowers it.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+private struct ShapSpread: View {
+    let s: Explanation, top: Int
+    private struct Box: Identifiable { let id: Int; let name: String; let q: [Double] }
+    var body: some View {
+        let boxes = s.ranking.prefix(top).map { r -> Box in let v = s.values.column(r.feature).sorted(); return Box(id: r.feature, name: s.features[r.feature], q: [0.05, 0.25, 0.5, 0.75, 0.95].map { Stats.quantile(sorted: v, $0) }) }
+        Chart(boxes) { b in
+            RuleMark(xStart: .value("Contribution", b.q[0]), xEnd: .value("Contribution", b.q[4]), y: .value("Feature", b.name)).foregroundStyle(Color.series[0].opacity(0.5))
+            BarMark(xStart: .value("Contribution", b.q[1]), xEnd: .value("Contribution", b.q[3]), y: .value("Feature", b.name), height: .fixed(12)).foregroundStyle(Color.series[0]).cornerRadius(4)
+            PointMark(x: .value("Contribution", b.q[2]), y: .value("Feature", b.name)).foregroundStyle(Color.panel).symbolSize(28)
+        }.frame(height: CGFloat(boxes.count) * 28 + 40)
+        Text("Bars cover the middle half of rows, thin lines cover 90%, and dots mark the median.").font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+// MARK: - Clusters
+
+struct ClusterAnalyzeScreen: View {
+    enum View_: String, CaseIterable { case pca = "Cluster map (PCA)", tsne = "Cluster map (t-SNE)", elbow = "Elbow", silhouette = "Silhouette", distance = "Distance between clusters", distribution = "Distribution" }
+    @Environment(Store.self) private var store
+    @State private var kind = View_.pca
+    @State private var column = ""
+    var body: some View {
+        if let s = store.study {
+            if let c = store.clusters {
+                let names = c.model.labels.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" }
+                Screen {
+                    Card(kind.rawValue, note: note) {
+                        Picker("Chart", selection: $kind) { ForEach(View_.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(maxWidth: 380)
+                        chart(s, c, names).id("\(c.created)\(kind.rawValue)")
+                    }
+                }
+            } else { EmptyPrompt(title: "Find clusters first", text: "Choose a method in Train.", icon: "cpu", action: "Go to Train") { store.section = .train } }
+        } else { NeedsSetup() }
+    }
+    private var note: String {
+        switch kind {
+        case .pca, .tsne: return "Rows that are alike appear close together."
+        case .elbow: return "Look for the bend, after which more clusters add little."
+        case .silhouette: return "Values near 1 fit their cluster well. Values below 0 may belong elsewhere."
+        case .distance: return "Larger circles hold more rows."
+        case .distribution: return "How each cluster is spread over one column."
+        }
+    }
+    @ViewBuilder private func chart(_ s: ClusterStudy, _ c: TrainedClusters, _ names: [String]) -> some View {
+        switch kind {
+        case .pca: Computed(key: "p", work: { Diagnostics.pcaMap(s.X, names).sorted { $0.series < $1.series } }) { PointChart(points: $0, style: .scatter, x: "Component 1", y: "Component 2", height: 420) }
+        case .tsne: Computed(key: "t", work: { Diagnostics.tsneMap(s.X, names).sorted { $0.series < $1.series } }) { PointChart(points: $0, style: .scatter, x: "Dimension 1", y: "Dimension 2", height: 420) }
+        case .elbow: Computed(key: "e", work: { Diagnostics.elbow(s.X) }) { PointChart(points: $0, x: "Clusters", y: "Within-cluster distance") }
+        case .distance: Computed(key: "d", work: { Diagnostics.distances(s.X, c.model.labels) }) { PointChart(points: $0, style: .scatter, x: "Component 1", y: "Component 2", sizes: true, height: 420) }
+        case .silhouette: Computed(key: "s", work: { () -> [BarList.Item] in
+            let v = Clusterers.silhouettes(s.X, c.model.labels)
+            return Dictionary(grouping: v) { $0.cluster }.sorted { $0.key < $1.key }.map { .init(id: $0.key, name: "Cluster \($0.key + 1) (\($0.value.count) rows)", value: Stats.mean($0.value.map(\.value))) }
+        }) { BarList(items: $0, signed: true) }
+        case .distribution:
+            let cols = s.table.names, pick = cols.contains(column) ? column : cols[0]
+            Picker("Column", selection: Binding(get: { pick }, set: { column = $0 })) { ForEach(cols, id: \.self) { Text($0).tag($0) } }.fixedSize()
+            distribution(s.table[pick]!, names)
+        }
+    }
+    private struct Bin: Identifiable { let id: String; let x: String; let group: String; let n: Int }
+    private func distribution(_ c: Column, _ names: [String]) -> some View {
+        let p = DataProfile(EidoCore.Table(columns: [c])).columns[0], groups = Array(Set(names)).sorted()
+        var counts = [String: Int]()
+        for i in names.indices {
+            let b: ColumnProfile.Bin?
+            if c.isNumeric { let v = c.numbers[i]; b = p.bins.last { v >= $0.low } } else { let v = c.string(i); b = p.bins.first { $0.label == v } }
+            if let b { counts["\(b.id)|\(names[i])", default: 0] += 1 }
+        }
+        let shown = groups.count > 8 ? Array(groups.prefix(7)) + ["Other"] : groups
+        let bins = p.bins.flatMap { b in groups.compactMap { g in counts["\(b.id)|\(g)"].map { Bin(id: "\(b.id)|\(g)", x: b.label, group: shown.contains(g) ? g : "Other", n: $0) } } }
+        return Chart(bins) { BarMark(x: .value(c.name, $0.x), y: .value("Rows", $0.n)).foregroundStyle(by: .value("Cluster", $0.group)) }
+            .chartXScale(domain: p.bins.map(\.label)).chartForegroundStyleScale(domain: shown, range: Array(Color.series.prefix(shown.count))).frame(height: 320)
+    }
+}

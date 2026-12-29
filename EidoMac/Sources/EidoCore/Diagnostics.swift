@@ -5,6 +5,7 @@ public struct CurvePoint: Sendable, Identifiable {
     public let x: Double, y: Double
     public let band: Double
     public let series: String
+    public init(id: Int, x: Double, y: Double, band: Double, series: String) { self.id = id; self.x = x; self.y = y; self.band = band; self.series = series }
 }
 private struct PointBuilder {
     var out = [CurvePoint]()

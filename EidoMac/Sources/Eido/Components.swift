@@ -1,0 +1,298 @@
+import SwiftUI
+import Charts
+import EidoCore
+
+extension Color {
+    init(light: UInt32, dark: UInt32) {
+        func ns(_ h: UInt32) -> NSColor { NSColor(srgbRed: CGFloat((h >> 16) & 255) / 255, green: CGFloat((h >> 8) & 255) / 255, blue: CGFloat(h & 255) / 255, alpha: 1) }
+        self.init(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? ns(dark) : ns(light) })
+    }
+    static let surface = Color(light: 0xf6f6f7, dark: 0x111112)
+    static let panel = Color(light: 0xffffff, dark: 0x191919)
+    static let good = Color(light: 0x0aac23, dark: 0x0aac23)
+    static let warning = Color(light: 0xfbb315, dark: 0xfbb315)
+    /// Validated color-vision-safe order. Never cycled: later series fold into "Other".
+    static let series: [Color] = [.init(light: 0x257de0, dark: 0x338ced), .init(light: 0xf47230, dark: 0xe76624), .init(light: 0x00b894, dark: 0x00a888), .init(light: 0xf2a600, dark: 0xd28e05),
+                                  .init(light: 0xee7fac, dark: 0xe24d8b), .init(light: 0x008a17, dark: 0x0aac23), .init(light: 0x6a4ce2, dark: 0x9887ef), .init(light: 0xec4647, dark: 0xeb6263)]
+    static let other = Color(light: 0x9a9a9a, dark: 0x7a7a7a)
+    /// Blue for positive, red for negative, neutral at zero.
+    static func diverging(_ v: Double) -> Color {
+        let pole = v >= 0 ? Color(light: 0x257de0, dark: 0x338ced) : Color(light: 0xec4647, dark: 0xeb6263)
+        return pole.opacity(min(1, abs(v)) * 0.9 + 0.04)
+    }
+}
+
+func number(_ v: Double?) -> String {
+    guard let v, v.isFinite else { return "–" }
+    if v != 0 && (abs(v) < 0.001 || abs(v) >= 1e7) { return String(format: "%.3g", v) }
+    return v.formatted(.number.precision(.significantDigits(1...5)))
+}
+
+struct Screen<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        ScrollView { VStack(alignment: .leading, spacing: 16) { content }.padding(22).frame(maxWidth: 1180, alignment: .leading).frame(maxWidth: .infinity) }
+    }
+}
+struct Card<Content: View>: View {
+    var title: String?
+    var note: String?
+    @ViewBuilder var content: Content
+    init(_ title: String? = nil, note: String? = nil, @ViewBuilder content: () -> Content) { self.title = title; self.note = note; self.content = content() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let title {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline)
+                    if let note { Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
+            content
+        }
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+    }
+}
+struct Stat: View {
+    let label: String, value: String
+    var detail: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6)
+            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+        .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+    }
+}
+struct EmptyPrompt: View {
+    let title: String, text: String, icon: String
+    var action: String?
+    var run: () -> Void = {}
+    var body: some View {
+        ContentUnavailableView { Label(title, systemImage: icon) } description: { Text(text) } actions: { if let action { Button(action, action: run).buttonStyle(.borderedProminent) } }
+    }
+}
+/// A number field with a stepper-free, right-aligned layout.
+struct NumberRow: View {
+    let label: String
+    @Binding var value: Double
+    var body: some View { LabeledContent(label) { TextField("", value: $value, format: .number.precision(.fractionLength(0...6)).grouping(.never)).frame(width: 90).multilineTextAlignment(.trailing) } }
+}
+struct IntRow: View {
+    let label: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    var body: some View { Stepper(value: $value, in: range) { LabeledContent(label) { Text("\(value)").monospacedDigit() } } }
+}
+struct EnumPicker<E: RawRepresentable & CaseIterable & Hashable>: View where E.RawValue == String, E.AllCases: RandomAccessCollection {
+    let label: String
+    @Binding var selection: E
+    var body: some View { Picker(label, selection: $selection) { ForEach(E.allCases, id: \.self) { Text($0.rawValue).tag($0) } } }
+}
+/// Pick several items from a searchable popover.
+struct MultiPicker: View {
+    let label: String
+    let options: [String]
+    @Binding var selection: Set<String>
+    var names: (String) -> String = { $0 }
+    @State private var open = false
+    @State private var search = ""
+    var body: some View {
+        LabeledContent(label) {
+            Button(selection.isEmpty ? "Choose…" : (selection.count == 1 ? names(selection.first!) : "\(selection.count) selected")) { open = true }
+                .popover(isPresented: $open) {
+                    VStack(spacing: 0) {
+                        TextField("Search", text: $search).textFieldStyle(.roundedBorder).padding(10)
+                        List(options.filter { search.isEmpty || names($0).localizedCaseInsensitiveContains(search) }, id: \.self) { o in
+                            Toggle(names(o), isOn: Binding(get: { selection.contains(o) }, set: { if $0 { selection.insert(o) } else { selection.remove(o) } }))
+                        }
+                        HStack { Button("Clear") { selection = [] }; Spacer(); Button("Done") { open = false }.keyboardShortcut(.defaultAction) }.padding(10)
+                    }
+                    .frame(width: 300, height: 340)
+                }
+        }
+    }
+}
+
+/// Scrolling data preview.
+struct DataGrid: View {
+    let table: EidoCore.Table
+    var limit = 200
+    var body: some View {
+        let rows = min(limit, table.rowCount)
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                    SwiftUI.Section {
+                        ForEach(0..<rows, id: \.self) { i in
+                            HStack(spacing: 0) { cell("\(i + 1)", 46).foregroundStyle(.tertiary); ForEach(table.columns) { c in cell(c.string(i).map { short($0, c) } ?? "–", 116).foregroundStyle(c.string(i) == nil ? .tertiary : .primary) } }
+                                .background(i % 2 == 1 ? Color.primary.opacity(0.03) : .clear)
+                        }
+                    } header: {
+                        HStack(spacing: 0) { cell("", 46); ForEach(table.columns) { cell($0.name, 116).fontWeight(.semibold).help($0.name) } }.background(Color.panel)
+                    }
+                }
+            }
+            .frame(height: min(320, CGFloat(rows + 1) * 25 + 16))
+            if table.rowCount > rows { Text("Showing the first \(rows) of \(table.rowCount.formatted()) rows").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+    private func short(_ s: String, _ c: Column) -> String { c.isNumeric ? number(Double(s)) : s }
+    private func cell(_ s: String, _ w: CGFloat) -> some View { Text(s).font(.callout.monospacedDigit()).lineLimit(1).frame(width: w, alignment: .leading).padding(.horizontal, 6).padding(.vertical, 4) }
+}
+
+// MARK: - Charts
+
+/// Line or scatter chart with a legend, hover readout and table view.
+struct PointChart: View {
+    enum Style { case line, scatter }
+    let points: [CurvePoint]
+    var style = Style.line
+    let x: String, y: String
+    var logX = false
+    var unit = false            // both axes run from 0 to 1
+    var diagonal: String?       // dashed y = x reference with its meaning
+    var sizes = false           // marker area follows `band`
+    var height: CGFloat = 300
+    @State private var hover: CurvePoint?
+    @State private var asTable = false
+
+    private var order: [String] {
+        var seen = Set<String>(), out = [String]()
+        for p in points where seen.insert(p.series).inserted { out.append(p.series) }
+        return out
+    }
+    var body: some View {
+        // Scatter groups beyond eight fold into one neutral group.
+        let names = order, kept = Array(names.prefix(names.count > 8 ? 7 : 8)), folded = names.count > 8
+        let domain = kept + (folded ? ["Other"] : []), colors = Array(Color.series.prefix(kept.count)) + (folded ? [Color.other] : [])
+        let keptSet = Set(kept)
+        VStack(alignment: .trailing, spacing: 6) {
+            if asTable { DataGrid(table: tableView) } else {
+                chart(keptSet).chartForegroundStyleScale(domain: domain, range: colors)
+                    .chartLegend(names.count > 1 ? .visible : .hidden).chartXAxisLabel(x).chartYAxisLabel(y).frame(height: height)
+            }
+            Button(asTable ? "Show chart" : "Show table") { asTable.toggle() }.buttonStyle(.link).font(.caption)
+        }
+    }
+    private var tableView: EidoCore.Table {
+        EidoCore.Table(columns: [Column(name: x, values: .numeric(points.map(\.x))), Column(name: y, values: .numeric(points.map(\.y))), Column(name: "Series", values: .text(points.map(\.series)))])
+    }
+    private var reference: ClosedRange<Double> {
+        let v = points.flatMap { [$0.x, $0.y] }
+        return unit || v.isEmpty ? 0...1 : v.min()!...max(v.max()!, v.min()! + 1e-9)
+    }
+    @ViewBuilder private func chart(_ kept: Set<String>) -> some View {
+        let base = Chart {
+            if let diagonal {
+                LineMark(x: .value(x, reference.lowerBound), y: .value(y, reference.lowerBound), series: .value("s", "reference")).foregroundStyle(Color.secondary).lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                LineMark(x: .value(x, reference.upperBound), y: .value(y, reference.upperBound), series: .value("s", "reference")).foregroundStyle(Color.secondary).lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    .annotation(position: .bottomLeading) { Text(diagonal).font(.caption).foregroundStyle(.secondary) }
+            }
+            ForEach(points) { p in
+                let s = kept.contains(p.series) ? p.series : "Other"
+                if style == .line {
+                    LineMark(x: .value(x, p.x), y: .value(y, p.y), series: .value("Series", p.series)).foregroundStyle(by: .value("Series", s)).lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    if points.count <= 40 { PointMark(x: .value(x, p.x), y: .value(y, p.y)).foregroundStyle(by: .value("Series", s)).symbolSize(50) }
+                } else {
+                    PointMark(x: .value(x, p.x), y: .value(y, p.y)).foregroundStyle(by: .value("Series", s)).symbolSize(sizes ? 200 + 1800 * p.band / (points.map(\.band).max() ?? 1) : (points.count > 800 ? 18 : 42)).opacity(sizes ? 0.8 : 0.65)
+                }
+            }
+            if let h = hover {
+                PointMark(x: .value(x, h.x), y: .value(y, h.y)).foregroundStyle(Color.primary).symbolSize(70)
+                    .annotation(position: .automatic, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) { Readout(title: h.series, lines: ["\(x): \(number(h.x))", "\(y): \(number(h.y))"] + (h.band > 0 ? [sizes ? "Rows: \(number(h.band))" : "± \(number(h.band))"] : [])) }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { g in
+                Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
+                    guard case .active(let at) = phase, let frame = proxy.plotFrame else { hover = nil; return }
+                    hover = nearest(CGPoint(x: at.x - g[frame].origin.x, y: at.y - g[frame].origin.y), proxy)
+                }
+            }
+        }
+        if unit { base.chartXScale(domain: 0...1).chartYScale(domain: 0...1) }
+        else if logX { base.chartXScale(type: .log).chartYScale(domain: .automatic(includesZero: false)) }
+        else { base.chartXScale(domain: .automatic(includesZero: false)).chartYScale(domain: .automatic(includesZero: false)) }
+    }
+    private func nearest(_ at: CGPoint, _ proxy: ChartProxy) -> CurvePoint? {
+        var best: CurvePoint?, d = CGFloat(40 * 40)
+        for p in points {
+            guard let a = proxy.position(forX: p.x), let b = proxy.position(forY: p.y) else { continue }
+            let q = (a - at.x) * (a - at.x) + (b - at.y) * (b - at.y)
+            if q < d { d = q; best = p }
+        }
+        return best
+    }
+}
+struct Readout: View {
+    let title: String, lines: [String]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) { Text(title).font(.caption.weight(.semibold)); ForEach(lines, id: \.self) { Text($0).font(.caption.monospacedDigit()) } }
+            .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+    }
+}
+/// Horizontal bars with the value at the tip.
+struct BarList: View {
+    struct Item: Identifiable { let id: Int; let name: String; let value: Double; var detail = "" }
+    let items: [Item]
+    var signed = false
+    var body: some View {
+        Chart(items) { i in
+            BarMark(x: .value("Value", i.value), y: .value("Name", "\(i.id)"), height: .fixed(14))
+                .foregroundStyle(signed && i.value < 0 ? Color.series[7] : Color.series[0]).cornerRadius(4)
+                .annotation(position: i.value < 0 ? .leading : .trailing) { Text(number(i.value)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+        }
+        .chartYScale(domain: items.map { "\($0.id)" })
+        .chartYAxis { AxisMarks(position: .leading) { v in AxisValueLabel { if let s = v.as(String.self), let i = items.first(where: { "\($0.id)" == s }) { Text(i.name).font(.caption).lineLimit(1).frame(maxWidth: 220, alignment: .trailing) } } } }
+        .frame(height: CGFloat(items.count) * 26 + 40)
+    }
+}
+struct Histogram: View {
+    let values: [Double]
+    let label: String
+    var body: some View {
+        let p = DataProfile(EidoCore.Table(columns: [Column(name: label, values: .numeric(values))])).columns[0]
+        ColumnBars(profile: p).frame(height: 220)
+    }
+}
+struct ColumnBars: View {
+    let profile: ColumnProfile
+    var axes = true
+    var body: some View {
+        Chart(profile.bins) { b in
+            if profile.isNumeric {
+                RectangleMark(xStart: .value("From", b.low), xEnd: .value("To", b.high), yStart: .value("Rows", 0), yEnd: .value("Rows", b.count)).foregroundStyle(Color.series[0]).cornerRadius(2)
+            } else { BarMark(x: .value("Value", b.label), y: .value("Rows", b.count), width: .automatic).foregroundStyle(Color.series[0]).cornerRadius(3) }
+        }
+        .chartXScale(domain: .automatic(includesZero: false))
+        .chartXAxis(axes ? .automatic : .hidden).chartYAxis(axes ? .automatic : .hidden)
+        .chartXAxisLabel(axes ? profile.name : "").chartYAxisLabel(axes ? "Rows" : "")
+    }
+}
+/// Labeled grid of shaded cells for confusion and correlation matrices.
+struct HeatGrid: View {
+    let rows: [String], cols: [String]
+    let text: (Int, Int) -> String
+    let color: (Int, Int) -> Color
+    var cell: CGFloat = 54
+    var body: some View {
+        ScrollView(.horizontal) {
+            Grid(horizontalSpacing: 2, verticalSpacing: 2) {
+                GridRow { Color.clear.frame(width: 1, height: 1); ForEach(cols.indices, id: \.self) { Text(cols[$0]).font(.caption2).lineLimit(1).frame(width: cell).help(cols[$0]) } }
+                ForEach(rows.indices, id: \.self) { i in
+                    GridRow {
+                        Text(rows[i]).font(.caption2).lineLimit(1).frame(maxWidth: 130, alignment: .trailing).help(rows[i])
+                        ForEach(cols.indices, id: \.self) { j in
+                            Text(text(i, j)).font(.caption.monospacedDigit()).frame(width: cell, height: min(cell, 36)).background(color(i, j), in: RoundedRectangle(cornerRadius: 4)).help("\(rows[i]) / \(cols[j]): \(text(i, j))")
+                        }
+                    }
+                }
+            }.padding(2)
+        }
+    }
+}
