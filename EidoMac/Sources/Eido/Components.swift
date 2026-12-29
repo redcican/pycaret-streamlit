@@ -63,7 +63,7 @@ struct Stat: View {
             Text(value).font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6)
             if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(14)
         .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
     }
@@ -86,7 +86,7 @@ struct IntRow: View {
     let label: String
     @Binding var value: Int
     let range: ClosedRange<Int>
-    var body: some View { Stepper(value: $value, in: range) { LabeledContent(label) { Text("\(value)").monospacedDigit() } } }
+    var body: some View { LabeledContent(label) { HStack(spacing: 6) { Text("\(value)").monospacedDigit(); Stepper(label, value: $value, in: range).labelsHidden() } } }
 }
 struct EnumPicker<E: RawRepresentable & CaseIterable & Hashable>: View where E.RawValue == String, E.AllCases: RandomAccessCollection {
     let label: String
@@ -186,12 +186,18 @@ struct PointChart: View {
         let v = points.flatMap { [$0.x, $0.y] }
         return unit || v.isEmpty ? 0...1 : v.min()!...max(v.max()!, v.min()! + 1e-9)
     }
+    private func domain(_ v: [Double]) -> ClosedRange<Double> {
+        guard let a = v.min(), let b = v.max() else { return 0...1 }
+        let pad = b > a ? (b - a) * (sizes ? 0.15 : 0.05) : max(abs(a) * 0.05, 0.5)
+        return (a - pad)...(b + pad)
+    }
     @ViewBuilder private func chart(_ kept: Set<String>) -> some View {
         let base = Chart {
             if let diagonal {
                 LineMark(x: .value(x, reference.lowerBound), y: .value(y, reference.lowerBound), series: .value("s", "reference")).foregroundStyle(Color.secondary).lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
                 LineMark(x: .value(x, reference.upperBound), y: .value(y, reference.upperBound), series: .value("s", "reference")).foregroundStyle(Color.secondary).lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                    .annotation(position: .bottomLeading) { Text(diagonal).font(.caption).foregroundStyle(.secondary) }
+                PointMark(x: .value(x, (reference.lowerBound + reference.upperBound) / 2), y: .value(y, (reference.lowerBound + reference.upperBound) / 2)).symbolSize(0)
+                    .annotation(position: .bottomTrailing, spacing: 10) { Text(diagonal).font(.caption).foregroundStyle(.secondary) }
             }
             ForEach(points) { p in
                 let s = kept.contains(p.series) ? p.series : "Other"
@@ -216,8 +222,8 @@ struct PointChart: View {
             }
         }
         if unit { base.chartXScale(domain: 0...1).chartYScale(domain: 0...1) }
-        else if logX { base.chartXScale(type: .log).chartYScale(domain: .automatic(includesZero: false)) }
-        else { base.chartXScale(domain: .automatic(includesZero: false)).chartYScale(domain: .automatic(includesZero: false)) }
+        else if logX { base.chartXScale(type: .log).chartYScale(domain: domain(points.map(\.y))) }
+        else { base.chartXScale(domain: domain(points.map(\.x))).chartYScale(domain: domain(points.map(\.y))) }
     }
     private func nearest(_ at: CGPoint, _ proxy: ChartProxy) -> CurvePoint? {
         var best: CurvePoint?, d = CGFloat(40 * 40)
@@ -248,7 +254,7 @@ struct BarList: View {
                 .annotation(position: i.value < 0 ? .leading : .trailing) { Text(number(i.value)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
         }
         .chartYScale(domain: items.map { "\($0.id)" })
-        .chartYAxis { AxisMarks(position: .leading) { v in AxisValueLabel { if let s = v.as(String.self), let i = items.first(where: { "\($0.id)" == s }) { Text(i.name).font(.caption).lineLimit(1).frame(maxWidth: 220, alignment: .trailing) } } } }
+        .chartYAxis { AxisMarks(preset: .extended, position: .leading) { v in AxisValueLabel(centered: true) { if let s = v.as(String.self), let i = items.first(where: { "\($0.id)" == s }) { Text(i.name).font(.caption).lineLimit(1) } } } }
         .frame(height: CGFloat(items.count) * 26 + 40)
     }
 }
@@ -264,14 +270,25 @@ struct ColumnBars: View {
     let profile: ColumnProfile
     var axes = true
     var body: some View {
+        // Even an empty axis label takes up room, so small tiles leave the labels out.
+        if axes { bars.chartXAxisLabel(profile.name).chartYAxisLabel("Rows") } else { bars.chartXAxis(.hidden).chartYAxis(.hidden) }
+    }
+    private var bars: some View {
         Chart(profile.bins) { b in
             if profile.isNumeric {
                 RectangleMark(xStart: .value("From", b.low), xEnd: .value("To", b.high), yStart: .value("Rows", 0), yEnd: .value("Rows", b.count)).foregroundStyle(Color.series[0]).cornerRadius(2)
             } else { BarMark(x: .value("Value", b.label), y: .value("Rows", b.count), width: .automatic).foregroundStyle(Color.series[0]).cornerRadius(3) }
         }
-        .chartXScale(domain: .automatic(includesZero: false))
-        .chartXAxis(axes ? .automatic : .hidden).chartYAxis(axes ? .automatic : .hidden)
-        .chartXAxisLabel(axes ? profile.name : "").chartYAxisLabel(axes ? "Rows" : "")
+        .modifier(BinScale(profile: profile))
+    }
+}
+/// Bars fill the plot from edge to edge.
+private struct BinScale: ViewModifier {
+    let profile: ColumnProfile
+    func body(content: Content) -> some View {
+        let top = Double(max(1, profile.bins.map(\.count).max() ?? 1)) * 1.05
+        if profile.isNumeric, let a = profile.bins.first?.low, let b = profile.bins.last?.high, a < b { content.chartXScale(domain: a...b).chartYScale(domain: 0...top) }
+        else { content.chartYScale(domain: 0...top) }
     }
 }
 /// Labeled grid of shaded cells for confusion and correlation matrices.

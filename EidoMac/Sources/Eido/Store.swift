@@ -28,7 +28,7 @@ final class Store {
     enum TaskKind: String, CaseIterable, Identifiable { case regression = "Regression", classification = "Classification", clustering = "Clustering"; var id: String { rawValue } }
 
     var section = Section.data
-    var table: Table?
+    var table: EidoCore.Table?
     var fileName: String?
     var task = TaskKind.regression { didSet { if task != oldValue { invalidate() } } }
     var target = "" { didSet { if target != oldValue { config.ignored.remove(target); invalidate() } } }
@@ -44,8 +44,8 @@ final class Store {
     var currentID: UUID?
     var clusters: TrainedClusters?
     var clusterTuning: [(k: Int, score: Double)] = []
-    var generated: Table?
-    var scored: Table?
+    var generated: EidoCore.Table?
+    var scored: EidoCore.Table?
 
     var demoTab = 0             // lets the self check switch tabs
     var busy: String?
@@ -100,7 +100,7 @@ final class Store {
     }
     func openData() { if let u = chooseFile(Self.dataTypes) { load(u) } }
     func load(_ url: URL, then after: (@MainActor () -> Void)? = nil) {
-        run("Reading \(url.lastPathComponent)", { let t = try Table.load(url); return (t, DataProfile(t)) }) { [self] r in
+        run("Reading \(url.lastPathComponent)", { let t = try EidoCore.Table.load(url); return (t, DataProfile(t)) }) { [self] r in
             invalidate()
             table = r.0; profile = r.1; fileName = url.lastPathComponent
             config = PrepConfig()
@@ -186,10 +186,11 @@ final class Store {
 
     // MARK: Saving
 
-    func export(_ t: Table, name: String) {
+    func export(_ t: EidoCore.Table, name: String) {
         let p = NSSavePanel()
         p.allowedContentTypes = [.commaSeparatedText, UTType(filenameExtension: "xlsx") ?? .spreadsheet]
-        p.nameFieldStringValue = name + ".csv"; p.isExtensionHidden = false; p.showsContentTypes = true
+        p.nameFieldStringValue = name + ".csv"; p.isExtensionHidden = false
+        if #available(macOS 15.0, *) { p.showsContentTypes = true }
         guard p.runModal() == .OK, let u = p.url else { return }
         run("Saving \(u.lastPathComponent)", { try t.write(to: u) }) { _ in }
     }

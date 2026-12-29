@@ -155,16 +155,26 @@ enum Learners {
     static func ransac(_ X: Matrix, _ y: [Double], trials: Int, seed: Int) -> FittedModel {
         let n = X.rows, m = min(n, X.cols + 1)
         let med = Stats.median(y), threshold = max(Stats.median(y.map { abs($0 - med) }), 1e-9)
-        let runs = parallelMap(trials) { t -> [Int] in
-            var rng = SeededRandom(seed &+ t &* 31)
-            let idx = Array(Array(0..<n).shuffled(using: &rng).prefix(m))
-            let (c, b) = ridgeSolve(X.selectRows(idx), column(idx.map { y[$0] }), alpha: 1e-6)
+        func inliers(_ idx: [Int], alpha: Double) -> [Int] {
+            let (c, b) = ridgeSolve(X.selectRows(idx), column(idx.map { y[$0] }), alpha: alpha)
             let f = X.times(c).data
             return (0..<n).filter { abs(y[$0] - f[$0] - b[0]) <= threshold }
         }
-        let best = runs.max { $0.count < $1.count } ?? []
+        let runs = parallelMap(trials) { t -> [Int] in
+            var rng = SeededRandom(seed &+ t &* 31)
+            return inliers(Array(Array(0..<n).shuffled(using: &rng).prefix(m)), alpha: 1e-6)
+        }
+        var best = runs.max { $0.count < $1.count } ?? []
+        // Local optimization (LO-RANSAC): a minimal sample fits its own noise, so refit on the consensus set while it grows.
+        // The set can leave out the only rows where a feature varies. The ridge term keeps that feature's coefficient from exploding.
+        let ridge = 1.0
+        while best.count > m {
+            let next = inliers(best, alpha: ridge)
+            if next.count <= best.count { break }
+            best = next
+        }
         let use = best.count > m ? best : Array(0..<n)
-        let (c, b) = ridgeSolve(X.selectRows(use), column(use.map { y[$0] }), alpha: 1e-8)
+        let (c, b) = ridgeSolve(X.selectRows(use), column(use.map { y[$0] }), alpha: ridge)
         return linear(c.data, b[0])
     }
 

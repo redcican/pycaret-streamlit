@@ -38,9 +38,9 @@ struct RootView: View {
     var body: some View {
         @Bindable var store = store
         NavigationSplitView {
-            List(selection: Binding(get: { store.section }, set: { if let s = $0 { store.section = s } })) {
-                ForEach(Store.Section.allCases) { s in
-                    Label(s.rawValue, systemImage: s.icon).tag(s).badge(store.badge(s))
+            List(selection: Binding<Store.Section?>(get: { store.section }, set: { if let s = $0 { store.section = s } })) {
+                ForEach(Store.Section.allCases, id: \.self) { s in
+                    Label(s.rawValue, systemImage: s.icon).badge(store.badge(s)).tag(s)
                 }
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)

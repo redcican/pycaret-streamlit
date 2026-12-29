@@ -28,8 +28,8 @@ struct DataScreen: View {
         let t = store.table!
         return Screen {
             Card("What do you want to do?") {
-                Picker("Task", selection: $store.task) { ForEach(Store.TaskKind.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
-                if store.task != .clustering { Picker("Predict this column", selection: $store.target) { ForEach(t.names, id: \.self) { Text($0).tag($0) } }.frame(maxWidth: 420) }
+                Picker("Task", selection: $store.task) { ForEach(Store.TaskKind.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420, alignment: .leading)
+                if store.task != .clustering { Picker("Predict this column", selection: $store.target) { ForEach(t.names, id: \.self) { Text($0).tag($0) } }.frame(maxWidth: 420, alignment: .leading) }
                 Text(hint).font(.callout).foregroundStyle(.secondary)
                 HStack {
                     Button("Explore") { store.section = .explore }
@@ -42,7 +42,15 @@ struct DataScreen: View {
                 HStack(spacing: 12) {
                     Stat(label: "Rows", value: p.rows.formatted()); Stat(label: "Columns", value: "\(p.columns.count)", detail: "\(p.columns.filter(\.isNumeric).count) numeric")
                     Stat(label: "Missing cells", value: p.missingCells.formatted()); Stat(label: "Duplicate rows", value: p.duplicates.formatted())
-                }
+                }.fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(store.profile?.columns.filter { $0.isRowNumber && $0.name != store.target && !store.config.ignored.contains($0.name) } ?? []) { c in
+                HStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warning)
+                    Text("\(c.name) looks like a row number. A model can use it to learn the order of the file, which makes scores look better than they are.").fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Ignore \(c.name)") { store.config.ignored.insert(c.name) }
+                }.padding(14).background(Color.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
             }
             Card("Preview") { DataGrid(table: t) }
         }

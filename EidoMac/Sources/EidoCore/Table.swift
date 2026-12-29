@@ -7,7 +7,17 @@ import Compression
 #endif
 
 public struct Column: Sendable, Identifiable, Equatable {
-    public enum Values: Sendable, Equatable { case numeric([Double]); case text([String?]) }   // NaN and nil are missing
+    public enum Values: Sendable, Equatable {   // NaN and nil are missing
+        case numeric([Double]); case text([String?])
+        /// Missing equals missing, so a table with gaps still equals its own copy.
+        public static func == (a: Values, b: Values) -> Bool {
+            switch (a, b) {
+            case (.numeric(let x), .numeric(let y)): return x.count == y.count && zip(x, y).allSatisfy { $0 == $1 || ($0.isNaN && $1.isNaN) }
+            case (.text(let x), .text(let y)): return x == y
+            default: return false
+            }
+        }
+    }
     public var name: String
     public var values: Values
     public var id: String { name }

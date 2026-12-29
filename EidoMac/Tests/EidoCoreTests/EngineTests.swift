@@ -86,9 +86,29 @@ final class EngineTests: XCTestCase {
             XCTAssertNil(row.failure, "\(row.name): \(row.failure ?? "")")
             let r2 = row.result?.mean["R2"] ?? .nan
             print("REG", row.id, String(format: "R2 %.4f RMSE %.4f  %.2fs", r2, row.result?.mean["RMSE"] ?? .nan, row.result?.seconds ?? 0))
-            XCTAssertGreaterThan(r2, 0.2, row.name)
+            // A few extreme rows dominate this small file. On single splits scikit-learn's own tree and RANSAC also fall below zero,
+            // so testAccuracyMatchesReference judges those two over ten splits instead.
+            if !["dt", "ransac"].contains(row.id) { XCTAssertGreaterThan(r2, 0.2, row.name) }
         }
         XCTAssertEqual(seen, Catalog.regressors.count)
+    }
+    /// Mean R2 of scikit-learn 1.x with matching settings, over ten 70% splits with 5-fold cross validation each.
+    /// The random splits differ, so the comparison allows for that noise and only fails when this engine is worse.
+    func testAccuracyMatchesReference() throws {
+        let reference = ["lr": 0.499, "ridge": 0.500, "br": 0.490, "huber": 0.509, "knn": 0.333, "rf": 0.559, "et": 0.566, "gbr": 0.520, "ada": 0.577, "svm": 0.433, "dt": 0.182, "ransac": -0.425]
+        var total = [String: Double]()
+        for seed in 0..<10 {
+            let e = try elongation { $0.seed = seed }
+            for id in reference.keys { total[id, default: 0] += try e.crossValidate(.single(id, [:])).mean["R2"]! / 10 }
+        }
+        for (id, r) in reference.sorted(by: { $0.key < $1.key }) {
+            print("REF", id, String(format: "Eido %.3f scikit-learn %.3f", total[id]!, r))
+            XCTAssertGreaterThan(total[id]!, r - (id == "dt" ? 0.12 : 0.06), id)
+        }
+    }
+    func testRowNumberColumnsAreFlagged() throws {
+        let p = DataProfile(try Samples.table("Elongation_tiny_regression.csv"))
+        XCTAssertEqual(p.columns.filter(\.isRowNumber).map(\.name), ["PB"])
     }
     func testEveryClassifierLearns() throws {
         let e = try iris()

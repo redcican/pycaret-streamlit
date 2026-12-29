@@ -95,7 +95,8 @@ public enum Catalog {
     private static func treeFamily(_ classify: Bool) -> [Algorithm] {
         let mtry = classify ? 0.0 : 1.0, s = classify ? "Classifier" : "Regressor"
         func boosted(_ id: String, _ name: String, _ d: Params, _ space: [ParamSpec], _ tweak: @escaping @Sendable (inout GrowOptions) -> Void = { _ in }) -> Algorithm {
-            Algorithm(id, name, .boosting, d, space, scales: false) { X, y, obj, p, seed in
+            // Spelled out so the settings shown to people match what training uses.
+            Algorithm(id, name, .boosting, ["subsample": 1, "max_features": 1, "reg_lambda": 0, "min_samples_leaf": 1].merging(d) { $1 }, space, scales: false) { X, y, obj, p, seed in
                 var o = options(p, features: X.cols); tweak(&o)
                 return .trees(TreeLearners.boost(X, y, obj, w: nil, rounds: Int(p["n_estimators"]!), rate: p["learning_rate"]!, subsample: p["subsample"] ?? 1, options: o, seed: seed))
             }

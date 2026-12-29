@@ -17,6 +17,7 @@ struct Computed<Value, Content: View>: View {
         }
         .task(id: key) {
             value = nil; failure = nil
+            DemoMode.pending += 1; defer { DemoMode.pending -= 1 }
             let job = Task.detached(priority: .userInitiated) { [work] in Result { try work() } }
             let r = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
             if Task.isCancelled { return }
@@ -69,17 +70,21 @@ private struct AnalyzeBody: View {
     @State private var tab = 0
     var body: some View {
         Screen {
-            HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "Holdout \(k.id)", value: number(m.model.testScores[k.id]), detail: m.cv.map { "CV \(number($0.mean[k.id])) ± \(number($0.std[k.id]))" }) } }
-            Picker("", selection: $tab) { Text("Performance").tag(0); Text("Explain").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
+            HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "Holdout \(k.id)", value: number(m.model.testScores[k.id]), detail: m.cv.map { "CV \(number($0.mean[k.id])) ± \(number($0.std[k.id]))" }) } }.fixedSize(horizontal: false, vertical: true)
+            Picker("", selection: $tab) { Text("Performance").tag(0); Text("Explain").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300, alignment: .leading)
             if tab == 0 {
                 Card(plot.rawValue, note: plot.note) {
-                    Picker("Chart", selection: $plot) { ForEach(e.objective.isClassification ? Plot.classification : Plot.regression) { Text($0.rawValue).tag($0) } }.frame(maxWidth: 380)
+                    Picker("Chart", selection: $plot) { ForEach(e.objective.isClassification ? Plot.classification : Plot.regression) { Text($0.rawValue).tag($0) } }.frame(maxWidth: 380, alignment: .leading)
                     PlotView(e: e, m: m.model, plot: plot).id(plot)
                 }
             } else { ExplainPanel(e: e, m: m.model) }
         }
         .onAppear { if e.objective.isClassification && plot == .actual { plot = .confusion } }
-        .onChange(of: store.demoTab) { tab = store.demoTab }
+        .onChange(of: store.demoTab) {
+            let d = store.demoTab, all = e.objective.isClassification ? Plot.classification : Plot.regression
+            tab = (1..<100).contains(d) ? 1 : 0
+            if d >= 100 && d - 100 < all.count { plot = all[d - 100] }
+        }
     }
 }
 private struct PlotView: View {
@@ -159,7 +164,7 @@ private struct BoundaryView: View {
         VStack(alignment: .leading, spacing: 8) {
             Canvas { c, size in
                 let n = grid.size, w = size.width / Double(n), h = size.height / Double(n)
-                for i in 0..<n { for j in 0..<n { c.fill(Path(CGRect(x: Double(j) * w, y: size.height - Double(i + 1) * h, width: w + 0.5, height: h + 0.5)), with: .color(color(grid.cells[i * n + j]).opacity(0.22))) } }
+                for i in 0..<n { for j in 0..<n { c.fill(Path(CGRect(x: Double(j) * w, y: size.height - Double(i + 1) * h, width: w, height: h)), with: .color(color(grid.cells[i * n + j]).opacity(0.22)), style: FillStyle(antialiased: false)) } }
                 for p in grid.points {
                     let x = (p.x - grid.x.lowerBound) / (grid.x.upperBound - grid.x.lowerBound) * size.width, y = size.height - (p.y - grid.y.lowerBound) / (grid.y.upperBound - grid.y.lowerBound) * size.height
                     let dot = Path(ellipseIn: CGRect(x: x - 4, y: y - 4, width: 8, height: 8))
@@ -192,6 +197,7 @@ private struct RadVizView: View {
 private struct ExplainPanel: View {
     enum View_: String, CaseIterable { case bar = "Importance", swarm = "Beeswarm", heat = "Heatmap", spread = "Spread" }
     let e: Experiment, m: TrainedModel
+    @Environment(Store.self) private var store
     @State private var output = 0
     @State private var kind = View_.bar
     @State private var top = 10
@@ -199,18 +205,18 @@ private struct ExplainPanel: View {
     var body: some View {
         HStack(spacing: 18) {
             if e.objective.isClassification { Picker("Explain class", selection: $output) { ForEach(e.classes.indices, id: \.self) { Text(e.classes[$0]).tag($0) } }.fixedSize() }
-            IntRow(label: "Features shown", value: $top, range: 1...40).frame(width: 190)
+            IntRow(label: "Features shown", value: $top, range: 1...40).frame(width: 190, alignment: .leading)
         }
         Computed(key: "shap\(output)", work: { Explainer.shap(m, e.XtrainRaw.selectRows(Array(0..<min(200, e.XtrainRaw.rows))), background: e.XtrainRaw, output: output) }) { s in
             Card("What the model relies on", note: "SHAP values for \(s.values.rows) training rows, in \(s.unit). \(s.exact ? "These are exact." : "These are estimated by sampling.")") {
-                Picker("", selection: $kind) { ForEach(View_.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+                Picker("", selection: $kind) { ForEach(View_.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420, alignment: .leading)
                 switch kind {
                 case .bar: BarList(items: s.ranking.prefix(top).map { .init(id: $0.feature, name: s.features[$0.feature], value: $0.importance) })
                 case .swarm: Beeswarm(s: s, top: top)
                 case .heat: ShapHeat(s: s, top: top)
                 case .spread: ShapSpread(s: s, top: top)
                 }
-            }
+            }.onChange(of: store.demoTab) { if (10..<14).contains(store.demoTab) { kind = View_.allCases[store.demoTab - 10] } }
         }
         Card("Why one row got its prediction") {
             Stepper(value: $row, in: 0...max(0, e.Xtest.rows - 1)) { Text("Holdout row \(row + 1) of \(e.Xtest.rows)") }.fixedSize()
@@ -245,7 +251,7 @@ private struct Beeswarm: View {
                     }.frame(height: 26)
                 }
             }
-            Text("Each dot is a row. Right raises the prediction by up to \(number(m)), left lowers it. Darker dots have higher feature values.").font(.caption).foregroundStyle(.secondary)
+            Text("Each dot is a row. Right raises the prediction by up to \(number(m)), left lowers it. More solid dots have higher feature values.").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -277,7 +283,10 @@ private struct ShapSpread: View {
             RuleMark(xStart: .value("Contribution", b.q[0]), xEnd: .value("Contribution", b.q[4]), y: .value("Feature", b.name)).foregroundStyle(Color.series[0].opacity(0.5))
             BarMark(xStart: .value("Contribution", b.q[1]), xEnd: .value("Contribution", b.q[3]), y: .value("Feature", b.name), height: .fixed(12)).foregroundStyle(Color.series[0]).cornerRadius(4)
             PointMark(x: .value("Contribution", b.q[2]), y: .value("Feature", b.name)).foregroundStyle(Color.panel).symbolSize(28)
-        }.frame(height: CGFloat(boxes.count) * 28 + 40)
+        }
+        .chartYScale(domain: boxes.map(\.name))
+        .chartYAxis { AxisMarks(preset: .extended, position: .leading) { _ in AxisValueLabel(centered: true) } }
+        .frame(height: CGFloat(boxes.count) * 28 + 40)
         Text("Bars cover the middle half of rows, thin lines cover 90%, and dots mark the median.").font(.caption).foregroundStyle(.secondary)
     }
 }
@@ -295,10 +304,10 @@ struct ClusterAnalyzeScreen: View {
                 let names = c.model.labels.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" }
                 Screen {
                     Card(kind.rawValue, note: note) {
-                        Picker("Chart", selection: $kind) { ForEach(View_.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(maxWidth: 380)
+                        Picker("Chart", selection: $kind) { ForEach(View_.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(maxWidth: 380, alignment: .leading)
                         chart(s, c, names).id("\(c.created)\(kind.rawValue)")
                     }
-                }
+                }.onChange(of: store.demoTab) { if (100..<106).contains(store.demoTab) { kind = View_.allCases[store.demoTab - 100] } }
             } else { EmptyPrompt(title: "Find clusters first", text: "Choose a method in Train.", icon: "cpu", action: "Go to Train") { store.section = .train } }
         } else { NeedsSetup() }
     }

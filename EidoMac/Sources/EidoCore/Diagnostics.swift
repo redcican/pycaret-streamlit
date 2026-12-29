@@ -307,6 +307,8 @@ public struct ColumnProfile: Sendable, Identifiable {
     public let zeros: Int, outliers: Int
     public let bins: [Bin]
     public let notes: [String]
+    /// The value rises or falls by the same step on every row, so it carries file order and not a measurement.
+    public var isRowNumber = false
     public var id: String { name }
 }
 public struct DataProfile: Sendable {
@@ -350,10 +352,13 @@ public struct DataProfile: Sendable {
         if distinct == 1 { notes.append("Only one value") }
         if abs(skew) > 2 { notes.append("Strongly skewed") }
         if Double(out) > 0.05 * Double(v.count) { notes.append("\(out) outliers") }
+        let raw = c.numbers, step = n > 10 && miss == 0 ? (raw[n - 1] - raw[0]) / Double(n - 1) : 0
+        let counter = step != 0 && raw.indices.allSatisfy { abs(raw[$0] - raw[0] - step * Double($0)) < 1e-6 * abs(step) * Double(n) }
+        if counter { notes.insert("Looks like a row number", at: 0) }
         let lo = v[0], hi = v[v.count - 1], k = Swift.max(1, Swift.min(30, distinct, Int(Double(v.count).squareRoot().rounded(.up)))), w = (hi - lo) / Double(k)
         var counts = [Int](repeating: 0, count: k)
         for x in v { counts[w > 0 ? Swift.min(k - 1, Int((x - lo) / w)) : 0] += 1 }
         for i in 0..<k { bins.append(.init(id: i, label: String(format: "%.4g", lo + w * (Double(i) + 0.5)), low: lo + w * Double(i), high: w > 0 ? lo + w * Double(i + 1) : lo + 1, count: counts[i])) }
-        return ColumnProfile(name: c.name, isNumeric: true, count: n, missing: miss, distinct: distinct, mean: m, std: s, min: lo, q1: q1, median: Stats.quantile(sorted: v, 0.5), q3: q3, max: hi, skewness: skew, zeros: v.filter { $0 == 0 }.count, outliers: out, bins: bins, notes: notes)
+        return ColumnProfile(name: c.name, isNumeric: true, count: n, missing: miss, distinct: distinct, mean: m, std: s, min: lo, q1: q1, median: Stats.quantile(sorted: v, 0.5), q3: q3, max: hi, skewness: skew, zeros: v.filter { $0 == 0 }.count, outliers: out, bins: bins, notes: notes, isRowNumber: counter)
     }
 }

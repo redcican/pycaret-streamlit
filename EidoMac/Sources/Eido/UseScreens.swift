@@ -16,6 +16,7 @@ struct PredictScreen: View {
                 batch
                 save
             }.onChange(of: store.currentID) { values = [:]; single = nil }
+            .onChange(of: store.demoTab) { if store.demoTab == 1 { predict(fields) } }
         } else {
             EmptyPrompt(title: "No model selected", text: "Train a model, or open one you saved earlier.", icon: "sparkles", action: "Open Model…") { store.openModel() }
         }
@@ -23,7 +24,7 @@ struct PredictScreen: View {
     private func form(_ fields: [InputField]) -> some View {
         Card("Predict one row", note: store.task == .clustering ? store.clusters?.name : store.current?.model.name) {
             HStack(alignment: .top, spacing: 24) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 14)], spacing: 10) { ForEach(fields) { FieldInput(field: $0, text: bind($0)) } }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 14)], spacing: 10) { ForEach(fields) { FieldInput(field: $0, text: bind($0)) } }.frame(maxWidth: .infinity)
                 result.frame(width: 260, alignment: .leading)
             }
             HStack { Spacer(); Button("Predict") { predict(fields) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction) }
@@ -131,11 +132,11 @@ private struct DesignBody: View {
     @State private var advanced = false
     var body: some View {
         Screen {
-            Picker("", selection: $tab) { Text("Search for Inputs").tag(0); Text("Generate Data").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
+            Picker("", selection: $tab) { Text("Search for Inputs").tag(0); Text("Generate Data").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340, alignment: .leading)
             if tab == 0 { search } else { generate }
         }
         .onAppear { if wanted == 0 { wanted = Stats.quantile(sorted: e.y.sorted(), 0.9) } }
-        .onChange(of: store.demoTab) { if store.demoTab == 1 { find() } }
+        .onChange(of: store.demoTab) { if store.demoTab == 1 { find() } else if store.demoTab == 2 { tab = 1; create() } }
     }
     private var reference: EidoCore.Table { EidoCore.Table(columns: e.features.columns + [Column(name: e.target, values: .numeric(e.y))]) }
     @ViewBuilder private var search: some View {
@@ -189,17 +190,18 @@ private struct DesignBody: View {
     private struct Gauge: View {
         let best: Double, start: Double, range: ClosedRange<Double>, wanted: Double?
         var body: some View {
+            let pad = max((range.upperBound - range.lowerBound) * 0.05, 1e-9)
             Chart {
                 BarMark(xStart: .value("v", range.lowerBound), xEnd: .value("v", range.upperBound), y: .value("r", ""), height: .fixed(10)).foregroundStyle(Color.primary.opacity(0.08)).cornerRadius(5)
                 PointMark(x: .value("v", start), y: .value("r", "")).foregroundStyle(Color.other).symbolSize(120).annotation(position: .bottom) { Text("Start \(number(start))").font(.caption) }
                 PointMark(x: .value("v", best), y: .value("r", "")).foregroundStyle(Color.series[0]).symbolSize(160).annotation(position: .top) { Text("Best \(number(best))").font(.caption.weight(.semibold)) }
                 if let wanted { RuleMark(x: .value("v", wanted)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4])) }
-            }.chartYAxis(.hidden).chartXScale(domain: .automatic(includesZero: false)).frame(height: 110)
+            }.chartYAxis(.hidden).chartXScale(domain: (min(range.lowerBound, best) - pad)...(max(range.upperBound, best) + pad)).frame(height: 110)
         }
     }
     @ViewBuilder private var generate: some View {
         Card("Generate new rows", note: "Learns the shape of your inputs, invents new rows and predicts each one. The copula is fast and suits small files.") {
-            HStack(spacing: 18) { EnumPicker(label: "Method", selection: $kind).fixedSize(); IntRow(label: "Rows", value: $count, range: 10...20000).frame(width: 170); Spacer(); Button("Generate") { create() }.buttonStyle(.borderedProminent) }
+            HStack(spacing: 18) { EnumPicker(label: "Method", selection: $kind).fixedSize(); IntRow(label: "Rows", value: $count, range: 10...20000).frame(width: 170, alignment: .leading); Spacer(); Button("Generate") { create() }.buttonStyle(.borderedProminent) }
             if kind != .copula {
                 DisclosureGroup("Training settings", isExpanded: $advanced) {
                     VStack(alignment: .leading) {
@@ -218,7 +220,7 @@ private struct DesignBody: View {
                 Histogram(values: p, label: "Predicted \(e.target)")
                 HStack { NumberRow(label: "Closest to", value: $wanted).fixedSize(); Spacer(); Button("Export All…") { store.export(g, name: "generated") } }
                 Text("Five rows closest to \(number(wanted))").font(.callout.weight(.medium))
-                DataGrid(table: g.select(rows: InverseDesigner.nearest(p, to: wanted)))
+                DataGrid(table: EidoCore.Table(columns: g.columns.filter { $0.name == "Prediction" } + g.columns.filter { $0.name != "Prediction" }).select(rows: InverseDesigner.nearest(p, to: wanted)))
             }
         }
     }
@@ -231,34 +233,63 @@ private struct DesignBody: View {
 // MARK: - Self check
 
 /// With EIDO_DEMO=<folder>, walks through the app on a data file and saves a picture of every screen.
-/// It uses the window's own drawing, so it needs no screen recording permission.
+/// EIDO_ALL=1 adds every chart and panel.
+/// An app may capture its own window, so it needs no screen recording permission.
 enum DemoMode {
+    @MainActor static var pending = 0     // charts still being calculated
     @MainActor static func runIfRequested(_ s: Store) async {
-        guard let folder = ProcessInfo.processInfo.environment["EIDO_DEMO"], let data = ProcessInfo.processInfo.environment["EIDO_DATA"] else { return }
-        func idle() async { try? await Task.sleep(for: .milliseconds(300)); while s.busy != nil { try? await Task.sleep(for: .milliseconds(200)) }; try? await Task.sleep(for: .seconds(1.5)) }
+        let env = ProcessInfo.processInfo.environment
+        guard let folder = env["EIDO_DEMO"], let data = env["EIDO_DATA"] else { return }
+        let all = env["EIDO_ALL"] != nil
+        func idle() async { try? await Task.sleep(for: .milliseconds(300)); while s.busy != nil || pending > 0 { try? await Task.sleep(for: .milliseconds(200)) }; try? await Task.sleep(for: .seconds(1.5)) }
         func shoot(_ n: String) {
-            guard let v = NSApp.windows.first(where: { $0.isVisible })?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { print("DEMO no window"); return }
-            v.cacheDisplay(in: v.bounds, to: rep)
+            guard let w = NSApp.windows.first(where: { $0.isVisible }), let rep = picture(w) else { print("DEMO no window"); return }
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent(n + ".png"))
             print("DEMO", n, s.error ?? "ok")
         }
+        func shootBottom(_ n: String) async {
+            func scrolls(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrolls) }
+            guard let root = NSApp.windows.first(where: { $0.isVisible })?.contentView,
+                  let page = scrolls(root).filter({ ($0.documentView?.frame.height ?? 0) > $0.contentSize.height + 1 }).max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }), let d = page.documentView else { return }
+            page.contentView.scroll(to: NSPoint(x: 0, y: d.isFlipped ? d.frame.height - page.contentSize.height + page.contentInsets.bottom : 0)); page.reflectScrolledClipView(page.contentView)
+            await idle(); shoot(n)
+        }
+        func tour(_ tabs: [Int], _ name: String) async { for t in tabs { s.demoTab = t; await idle(); shoot("\(name)-\(t)") }; s.demoTab = 0; await idle() }
         await idle(); shoot("0-welcome")
         s.load(URL(fileURLWithPath: data)); await idle(); shoot("1-data")
-        if let t = ProcessInfo.processInfo.environment["EIDO_TASK"], let k = Store.TaskKind(rawValue: t) { s.task = k }
-        s.section = .explore; await idle(); shoot("2-explore")
+        if let t = env["EIDO_TASK"], let k = Store.TaskKind(rawValue: t) { s.task = k }
+        s.section = .explore; await idle(); shoot("2-explore"); await shootBottom("2-explore-more")
         s.section = .prepare; await idle(); s.prepare(); await idle(); shoot("3-prepare")
         s.section = .train; await idle()
-        if s.task == .clustering { s.cluster("kmeans", k: 3); await idle(); shoot("4-train"); s.section = .analyze; await idle(); shoot("5-analyze") }
-        else if let e = s.experiment {
+        if s.task == .clustering {
+            s.cluster("kmeans", k: 3); await idle(); shoot("4-train"); s.section = .analyze; await idle(); shoot("5-analyze")
+            if all { await tour(Array(101..<106), "5-analyze") }
+        } else if let e = s.experiment {
             s.compare(["lightgbm", "catboost", "rf", "et", "ridge", "lr", "knn"], folds: 5, crossValidation: true, metric: e.metrics[0]); await idle()
             s.autoBlend(e.metrics[0]); await idle()
             s.train(.single("et", [:]), folds: 5); await idle(); shoot("4-train")
+            if all { await tour([21, 22, 23], "4-train") }
             s.section = .analyze; await idle(); shoot("5-analyze")
-            s.demoTab = 1; await idle(); try? await Task.sleep(for: .seconds(2)); shoot("6-explain")
+            s.demoTab = 1; await idle(); try? await Task.sleep(for: .seconds(2)); shoot("6-explain"); await shootBottom("6-explain-more")
+            if all { await tour([11, 12, 13], "6-explain"); await tour(Array(101..<(e.objective.isClassification ? 113 : 109)), "5-analyze") }
         }
         s.demoTab = 0
-        s.section = .predict; await idle(); shoot("7-predict")
-        s.section = .design; await idle(); if s.task == .regression { s.demoTab = 1; await idle() }; shoot("8-design")
+        s.section = .predict; await idle(); s.demoTab = 1; await idle(); shoot("7-predict"); s.demoTab = 0
+        s.section = .design; await idle(); if s.task == .regression { s.demoTab = 1; await idle() }; shoot("8-design"); await shootBottom("8-design-more")
+        if all && s.task == .regression { await tour([2], "8-design") }
         NSApp.terminate(nil)
+    }
+    /// The window server's picture includes the sidebar and title bar, which cacheDisplay leaves blank.
+    /// The function is gone from the newest SDKs but still in the system, so debug builds look it up by name.
+    /// Release builds never call it.
+    @MainActor private static func picture(_ w: NSWindow) -> NSBitmapImageRep? {
+        #if DEBUG
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        if let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+           let image = unsafeBitCast(f, to: Capture.self)(.null, 1 << 3, UInt32(w.windowNumber), 1)?.takeRetainedValue() { return NSBitmapImageRep(cgImage: image) }
+        #endif
+        guard let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        return rep
     }
 }

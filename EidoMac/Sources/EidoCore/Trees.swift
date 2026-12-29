@@ -5,12 +5,13 @@ final class BinnedMatrix: @unchecked Sendable {
     let n: Int, p: Int
     let bins: [UInt8]          // column-major
     let edges: [[Double]]      // bin b holds x <= edges[b]
+    let low: [[Double]], high: [[Double]]   // smallest and largest value in each bin
     let offsets: [Int]
     let totalBins: Int
 
     init(_ X: Matrix, maxBins: Int = 255) {
         n = X.rows; p = X.cols
-        let columns = parallelMap(X.cols) { j -> ([Double], [UInt8]) in
+        let columns = parallelMap(X.cols) { j -> ([Double], [UInt8], [Double], [Double]) in
             let col = X.column(j)
             let sorted = col.sorted()
             var uniq = [Double]()
@@ -30,9 +31,11 @@ final class BinnedMatrix: @unchecked Sendable {
                 while lo < hi { let m = (lo + hi) / 2; if v <= e[m] { hi = m } else { lo = m + 1 } }
                 return UInt8(lo)
             }
-            return (e, codes)
+            var lo = [Double](repeating: .infinity, count: e.count + 1), hi = [Double](repeating: -.infinity, count: e.count + 1)
+            for (v, c) in zip(col, codes) { lo[Int(c)] = min(lo[Int(c)], v); hi[Int(c)] = max(hi[Int(c)], v) }
+            return (e, codes, lo, hi)
         }
-        edges = columns.map { $0.0 }
+        edges = columns.map { $0.0 }; low = columns.map { $0.2 }; high = columns.map { $0.3 }
         bins = Array(columns.map { $0.1 }.joined())
         var off = [Int](), t = 0
         for e in edges { off.append(t); t += e.count + 1 }
@@ -89,7 +92,7 @@ struct TreeGrower {
     let options: GrowOptions
     var rng: SeededRandom
 
-    private struct Split { var gain = -Double.infinity; var feature = -1; var bin = 0 }
+    private struct Split { var gain = -Double.infinity; var feature = -1; var bin = 0; var next = 0 }   // next: first bin in use right of the split
     private struct Candidate { var node: Int; var start: Int; var end: Int; var depth: Int; var hist: [Double]?; var split: Split }
 
     init(binned: BinnedMatrix, target: [Double], hessian: [Double], outputs: Int, options: GrowOptions, seed: Int) {
@@ -156,11 +159,13 @@ struct TreeGrower {
             only = lo + rng.int(hi - lo)
         }
         var l = [Double](repeating: 0, count: K), r = l
-        var hl = 0.0, cl = 0.0
+        var hl = 0.0, cl = 0.0, open = false     // open: the best split is here and its right neighbor is not known yet
+        defer { if open { best.next = nb } }
         let minLeaf = Double(options.minSamplesLeaf)
         for b in 0..<nb {
             let q = h + b * s
             if q[K + 1] == 0 && only != b { continue }
+            if open { best.next = b; open = false }
             for k in 0..<K { l[k] += q[k] }
             hl += q[K]; cl += q[K + 1]
             if only >= 0 && b != only { if b > only { break }; continue }
@@ -169,8 +174,16 @@ struct TreeGrower {
             if cr < minLeaf || hr < options.minChildWeight { break }
             for k in 0..<K { r[k] = total[k] - l[k] }
             let g = score(l, hl) + score(r, hr) - parent
-            if g > best.gain { best = Split(gain: g, feature: j, bin: b) }
+            if g > best.gain { best = Split(gain: g, feature: j, bin: b, next: b + 1); open = only < 0 }
         }
+    }
+
+    /// Halfway between the neighboring values present in the node, as in CART. A bin edge would hug one side when bins between them are empty.
+    private func threshold(_ s: Split) -> Double {
+        let edge = binned.edges[s.feature][s.bin]
+        if options.randomThresholds { return edge }
+        let a = binned.high[s.feature][s.bin], b = binned.low[s.feature][s.next]
+        return a < b && b.isFinite && a.isFinite ? max(edge, a + (b - a) / 2) : edge
     }
 
     private mutating func bestSplit(_ rows: ArraySlice<Int32>, _ total: [Double], _ hist: [Double]?) -> Split {
@@ -238,7 +251,7 @@ struct TreeGrower {
             let tot = ranges.map { totals(idx[$0.0..<$0.1]) }
             let kids = tot.map { tree.addNode(value: leafValue($0), cover: $0[outputs + 1]) }
             tree.feature[c.node] = Int32(c.split.feature)
-            tree.threshold[c.node] = binned.edges[c.split.feature][c.split.bin]
+            tree.threshold[c.node] = threshold(c.split)
             tree.left[c.node] = Int32(kids[0]); tree.right[c.node] = Int32(kids[1])
             tree.gain[c.node] = c.split.gain
             leaves += 1

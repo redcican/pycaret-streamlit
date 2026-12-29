@@ -9,7 +9,7 @@ struct TrainScreen: View {
     var body: some View {
         if let e = store.experiment {
             Screen {
-                Picker("", selection: $mode) { ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 520)
+                Picker("", selection: $mode) { ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 520, alignment: .leading)
                 switch mode {
                 case .compare: ComparePanel(e: e, mode: $mode)
                 case .single: SinglePanel(e: e)
@@ -17,7 +17,7 @@ struct TrainScreen: View {
                 case .ensemble: EnsemblePanel(e: e)
                 }
                 if !store.models.isEmpty { TrainedList(e: e) }
-            }
+            }.onChange(of: store.demoTab) { if (20..<24).contains(store.demoTab) { mode = Mode.allCases[store.demoTab - 20] } }
         } else { NeedsSetup() }
     }
 }
@@ -36,7 +36,7 @@ struct AlgorithmPicker: View {
             ForEach(Algorithm.Family.allCases, id: \.self) { f in
                 SwiftUI.Section(f.rawValue) { ForEach(Catalog.algorithms(for: e.objective).filter { $0.family == f }) { Text($0.name).tag($0.id) } }
             }
-        }.frame(maxWidth: 420)
+        }.frame(maxWidth: 420, alignment: .leading)
     }
 }
 
@@ -114,13 +114,14 @@ private struct ParamRow: View {
     let spec: ParamSpec
     @Binding var value: Double
     var body: some View {
-        LabeledContent(spec.label) {
+        HStack {
+            Text(spec.label).frame(width: 170, alignment: .leading)
             HStack {
                 Slider(value: Binding(get: { spec.isLog ? log(max(value, spec.range.lowerBound)) : value }, set: { let v = spec.isLog ? exp($0) : $0; value = spec.isInteger ? v.rounded() : v }),
                        in: spec.isLog ? log(spec.range.lowerBound)...log(spec.range.upperBound) : spec.range).frame(width: 240)
                 Text(value == 0 && ["max_depth", "max_features"].contains(spec.id) ? "auto" : number(value)).monospacedDigit().frame(width: 70, alignment: .trailing)
             }
-        }.frame(maxWidth: 560)
+        }
     }
 }
 private struct TunePanel: View {
@@ -137,8 +138,8 @@ private struct TunePanel: View {
             HStack(spacing: 18) {
                 EnumPicker(label: "Search", selection: $o.search).fixedSize()
                 MetricPicker(metrics: e.metrics, selection: Binding(get: { m.id }, set: { metric = $0 }), label: "Optimize")
-                IntRow(label: "Trials", value: $o.iterations, range: 5...300).frame(width: 130)
-                IntRow(label: "Folds", value: $folds, range: 2...10).frame(width: 110)
+                IntRow(label: "Trials", value: $o.iterations, range: 5...300).frame(width: 130, alignment: .leading)
+                IntRow(label: "Folds", value: $folds, range: 2...10).frame(width: 110, alignment: .leading)
             }
             HStack(spacing: 18) {
                 Toggle("Stop weak trials early", isOn: $o.prune)
@@ -169,10 +170,10 @@ private struct EnsemblePanel: View {
     @State private var pass = true
     var body: some View {
         Card("Build an ensemble", note: note) {
-            Picker("", selection: $kind) { ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+            Picker("", selection: $kind) { ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420, alignment: .leading)
             if kind == .bagging || kind == .boosting {
                 AlgorithmPicker(e: e, id: $base, label: "Base model")
-                IntRow(label: "Copies", value: $count, range: 2...100).frame(width: 180)
+                IntRow(label: "Copies", value: $count, range: 2...100).frame(width: 180, alignment: .leading)
             } else {
                 MultiPicker(label: kind == .blend ? "Models" : "First layer", options: Catalog.algorithms(for: e.objective).map(\.id), selection: $layer, names: { Catalog.find($0, e.objective)?.name ?? $0 }).fixedSize()
                 if kind == .stack { AlgorithmPicker(e: e, id: $meta, label: "Final model"); Toggle("Let the final model also see the original features", isOn: $pass) }
@@ -239,8 +240,8 @@ struct ClusterTrainScreen: View {
             Screen {
                 Card("Find clusters", note: a.needsCount ? nil : "This method decides the number of clusters itself.") {
                     HStack(spacing: 18) {
-                        Picker("Method", selection: $id) { ForEach(ClusterAlgorithm.all) { Text($0.name).tag($0.id) } }.frame(maxWidth: 320)
-                        if a.needsCount { IntRow(label: "Clusters", value: $k, range: 1...50).frame(width: 150) }
+                        Picker("Method", selection: $id) { ForEach(ClusterAlgorithm.all) { Text($0.name).tag($0.id) } }.frame(maxWidth: 320, alignment: .leading)
+                        if a.needsCount { IntRow(label: "Clusters", value: $k, range: 1...50).frame(width: 150, alignment: .leading) }
                         Spacer()
                         Button("Find Clusters") { store.cluster(id, k: k) }.buttonStyle(.borderedProminent)
                     }
@@ -250,7 +251,7 @@ struct ClusterTrainScreen: View {
                     HStack(spacing: 12) {
                         Stat(label: "Clusters", value: "\(c.model.clusterCount)", detail: c.name)
                         ForEach(["Silhouette", "Calinski-Harabasz", "Davies-Bouldin"], id: \.self) { Stat(label: $0, value: number(c.scores[$0]), detail: $0 == "Davies-Bouldin" ? "lower is better" : "higher is better") }
-                    }
+                    }.fixedSize(horizontal: false, vertical: true)
                     Button("Analyze Clusters") { store.section = .analyze }.buttonStyle(.borderedProminent)
                 }
             }
@@ -266,11 +267,11 @@ struct ClusterTrainScreen: View {
                     Toggle("Categories", isOn: $classify)
                     Picker("Model", selection: $estimator) { ForEach(Catalog.algorithms(for: o)) { Text($0.name).tag($0.id) } }.fixedSize()
                     MetricPicker(metrics: ms, selection: Binding(get: { m.id }, set: { metric = $0 }), label: "Metric")
-                    IntRow(label: "Folds", value: $folds, range: 2...10).frame(width: 110)
+                    IntRow(label: "Folds", value: $folds, range: 2...10).frame(width: 110, alignment: .leading)
                 }
             }
             HStack {
-                IntRow(label: "Try up to", value: $top, range: 3...30).frame(width: 160)
+                IntRow(label: "Try up to", value: $top, range: 3...30).frame(width: 160, alignment: .leading)
                 Spacer()
                 Button("Find Best Count") {
                     let est = Catalog.find(estimator, o) == nil ? "lr" : estimator
