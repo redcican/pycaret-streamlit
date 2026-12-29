@@ -363,7 +363,7 @@ public struct TreeEnsemble: Codable, Sendable {
 }
 
 enum TreeLearners {
-    static func targets(_ y: [Double], _ task: Task_, _ w: [Double]?) -> (Matrix, [Double]) {
+    static func targets(_ y: [Double], _ task: Objective, _ w: [Double]?) -> (Matrix, [Double]) {
         let n = y.count, h = w ?? [Double](repeating: 1, count: n)
         guard case .classification(let K) = task else { return (Matrix(rows: n, cols: 1, data: (0..<n).map { y[$0] * h[$0] }), h) }
         var t = Matrix(rows: n, cols: K)
@@ -372,7 +372,7 @@ enum TreeLearners {
     }
 
     /// Decision tree, random forest and extra trees.
-    static func forest(_ X: Matrix, _ y: [Double], _ task: Task_, w: [Double]?, count: Int, bootstrap: Bool,
+    static func forest(_ X: Matrix, _ y: [Double], _ task: Objective, w: [Double]?, count: Int, bootstrap: Bool,
                        options: GrowOptions, seed: Int) -> TreeEnsemble {
         let binned = BinnedMatrix(X)
         let (t, h) = targets(y, task, w)
@@ -387,7 +387,7 @@ enum TreeLearners {
                             link: .identity, features: X.cols)
     }
 
-    static func boost(_ X: Matrix, _ y: [Double], _ task: Task_, w: [Double]?, rounds: Int, rate: Double, subsample: Double,
+    static func boost(_ X: Matrix, _ y: [Double], _ task: Objective, w: [Double]?, rounds: Int, rate: Double, subsample: Double,
                       options: GrowOptions, seed: Int) -> TreeEnsemble {
         let binned = BinnedMatrix(X), n = X.rows
         let sw = w ?? [Double](repeating: 1, count: n), total = sw.reduce(0, +)
@@ -432,7 +432,7 @@ enum TreeLearners {
     }
 
     /// SAMME for classification, AdaBoost.R2 for regression.
-    static func adaBoost(_ X: Matrix, _ y: [Double], _ task: Task_, rounds: Int, rate: Double, depth: Int, seed: Int) -> TreeEnsemble {
+    static func adaBoost(_ X: Matrix, _ y: [Double], _ task: Objective, rounds: Int, rate: Double, depth: Int, seed: Int) -> TreeEnsemble {
         let binned = BinnedMatrix(X), n = X.rows
         var w = [Double](repeating: 1 / Double(n), count: n)
         var trees = [Tree](), weights = [Double]()
