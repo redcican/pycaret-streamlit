@@ -30,7 +30,8 @@ struct AnalyzeScreen: View {
     @Environment(Store.self) private var store
     var body: some View {
         if let e = store.experiment {
-            if let m = store.current { AnalyzeBody(e: e, m: m).id(m.id) }
+            if let m = store.current, m.opened { EmptyPrompt(title: "Opened models can only predict", text: "Analysis needs the data a model was trained on. Select a model you trained here.", icon: "cpu", action: "Go to Train") { store.section = .train } }
+            else if let m = store.current { AnalyzeBody(e: e, m: m).id(m.id) }
             else { EmptyPrompt(title: "Train a model first", text: "Analysis explains the model you select in Train.", icon: "cpu", action: "Go to Train") { store.section = .train } }
         } else { NeedsSetup() }
     }

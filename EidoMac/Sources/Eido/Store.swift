@@ -6,6 +6,7 @@ struct ModelEntry: Identifiable {
     let id = UUID()
     let model: TrainedModel
     let cv: CVResult?
+    var opened = false      // from a file, so it may expect other columns than the current data
 }
 
 @MainActor @Observable
@@ -202,13 +203,21 @@ final class Store {
             return
         }
         guard let m = current?.model, p.runModal() == .OK, let u = p.url else { return }
-        let e = experiment
+        let e = current?.opened == true ? nil : experiment
         run("Saving model", { try (finalize ? e.map { try $0.finalize(m) } ?? m : m).save(to: u) }) { _ in }
     }
     func openModel() {
         guard let u = chooseFile([Self.modelType]) else { return }
-        run("Opening model", { try TrainedModel.load(u) }) { [self] m in
-            let entry = ModelEntry(model: m, cv: nil)
+        openModel(at: u)
+    }
+    func openModel(at u: URL) {
+        run("Opening model", { () -> (TrainedModel?, TrainedClusters?) in
+            if let c = try? TrainedClusters.load(u) { return (nil, c) }
+            return (try TrainedModel.load(u), nil)
+        }) { [self] r in
+            if let c = r.1 { task = .clustering; study = nil; clusters = c; section = .predict }   // no study: its rows are not the ones clustered
+            guard let m = r.0 else { return }
+            let entry = ModelEntry(model: m, cv: nil, opened: true)
             task = m.objective.isClassification ? .classification : .regression
             models.insert(entry, at: 0); currentID = entry.id; section = .predict
         }

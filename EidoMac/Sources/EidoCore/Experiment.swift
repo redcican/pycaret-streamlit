@@ -592,6 +592,7 @@ public struct TrainedClusters: Codable, Sendable {
         let l = model.assign(try prep.transform(t))
         return Table(columns: t.columns + [Column(name: "Cluster", values: .text(l.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" }))])
     }
+    public static func load(_ url: URL) throws -> TrainedClusters { try PropertyListDecoder().decode(TrainedClusters.self, from: Data(contentsOf: url)) }
     public func save(to url: URL) throws {
         let e = PropertyListEncoder(); e.outputFormat = .binary
         try e.encode(self).write(to: url, options: .atomic)

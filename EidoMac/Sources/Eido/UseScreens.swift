@@ -85,7 +85,7 @@ struct PredictScreen: View {
         Card("Save the model", note: "One file holds the data preparation and the model together.") {
             HStack {
                 Button("Save Model…") { store.saveModel(finalize: false) }
-                if store.task != .clustering && store.experiment != nil { Button("Retrain on All Rows and Save…") { store.saveModel(finalize: true) }.help("Uses the holdout rows for training too. Scores shown stay those of the original model.") }
+                if store.task != .clustering && store.experiment != nil && store.current?.opened == false { Button("Retrain on All Rows and Save…") { store.saveModel(finalize: true) }.help("Uses the holdout rows for training too. Scores shown stay those of the original model.") }
             }
         }
     }
@@ -107,6 +107,7 @@ struct DesignScreen: View {
     var body: some View {
         if let e = store.experiment, let m = store.current {
             if e.objective.isClassification { EmptyPrompt(title: "Only for regression", text: "Inverse design searches for inputs that give a wanted number.", icon: "scope") }
+            else if m.opened { EmptyPrompt(title: "Opened models can only predict", text: "Inverse design needs the data a model was trained on. Select a model you trained here.", icon: "scope", action: "Go to Train") { store.section = .train } }
             else { DesignBody(e: e, m: m.model).id(m.id) }
         } else if store.task != .regression { EmptyPrompt(title: "Only for regression", text: "Inverse design searches for inputs that give a wanted number.", icon: "scope") }
         else if store.experiment == nil { NeedsSetup() }
