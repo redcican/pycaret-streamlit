@@ -1,0 +1,45 @@
+# Eido for Mac
+
+A native Mac version of the Streamlit and PyCaret app in this repository. The machine learning engine is written in Swift, so it needs no Python, no server and no internet connection.
+
+## Run it
+
+You need macOS 14 or later, and Xcode or its command-line tools.
+
+```shell
+cd EidoMac
+./make-app.sh     # builds Eido.app
+open Eido.app
+```
+
+To work on it in Xcode, open `Package.swift`. To run the tests:
+
+```shell
+swift test -c release -Xswiftc -enable-testing
+```
+
+## Where the original features went
+
+| Original page | Here | Added |
+|---|---|---|
+| Home, DataInfo | Data, Explore | Drag and drop, CSV delimiter and encoding detection |
+| Preprocessing | Prepare | Preparation is refitted inside every fold, so validation scores are not inflated |
+| Training | Train | Best-blend search, Bayesian (TPE) tuning, early stopping of weak trials |
+| Model Analysis | Analyze | SHAP for every model including ensembles, calibration chart, table view of every chart |
+| Prediction and Save | Predict | Prediction ranges, confidence sets for classes, reopening saved models |
+| Backward Analysis | Inverse Design | Direct search for inputs with limits and fixed values |
+
+## Differences from PyCaret
+
+- The boosting models follow the methods of XGBoost, LightGBM and CatBoost but are not those libraries. Scores will be close, not identical.
+- The Conditional GAN and Copula GAN use a Wasserstein critic with weight clipping. They are simpler than the SDV versions.
+- "Incremental" PCA gives the same result as linear PCA.
+- Some methods train on a random sample when the file is large: Gaussian process 1,000 rows, kernel ridge 3,000, radial and regression SVM 5,000, and clustering methods that need all pairwise distances 3,000.
+- Models are saved as `.eidomodel` files. Pickle files from the original app cannot be opened.
+- Old `.xls` files need to be saved as `.xlsx` first.
+
+## Code layout
+
+- `Sources/EidoCore`: the engine, with no user interface code.
+- `Sources/Eido`: the SwiftUI app.
+- `Tests/EidoCoreTests`: engine tests, using the sample files in `../test`.
