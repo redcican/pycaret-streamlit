@@ -57,9 +57,10 @@ struct Card<Content: View>: View {
 struct Stat: View {
     let label: String, value: String
     var detail: String?
+    var icon: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 5) { if let icon { Image(systemName: icon) }; Text(label) }.font(.caption).foregroundStyle(.secondary)
             Text(value).font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6)
             if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
         }
@@ -99,11 +100,12 @@ struct MultiPicker: View {
     let options: [String]
     @Binding var selection: Set<String>
     var names: (String) -> String = { $0 }
+    var none = "Choose…"
     @State private var open = false
     @State private var search = ""
     var body: some View {
         LabeledContent(label) {
-            Button(selection.isEmpty ? "Choose…" : (selection.count == 1 ? names(selection.first!) : "\(selection.count) selected")) { open = true }
+            Button { open = true } label: { HStack(spacing: 5) { Text(selection.isEmpty ? none : (selection.count == 1 ? names(selection.first!) : "\(selection.count) selected")).lineLimit(1); Image(systemName: "chevron.up.chevron.down").imageScale(.small) } }
                 .popover(isPresented: $open) {
                     VStack(spacing: 0) {
                         TextField("Search", text: $search).textFieldStyle(.roundedBorder).padding(10)
@@ -118,31 +120,32 @@ struct MultiPicker: View {
     }
 }
 
-/// Scrolling data preview.
+/// Native data table: columns resize, and cells can be selected and copied row by row.
 struct DataGrid: View {
+    private struct Line: Identifiable { let id: Int }
     let table: EidoCore.Table
     var limit = 200
+    var fills = false           // take all the space there is instead of a preview's height
+    var target: String?
+    @State private var selection = Set<Int>()
     var body: some View {
         let rows = min(limit, table.rowCount)
         VStack(alignment: .leading, spacing: 6) {
-            ScrollView([.horizontal, .vertical]) {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
-                    SwiftUI.Section {
-                        ForEach(0..<rows, id: \.self) { i in
-                            HStack(spacing: 0) { cell("\(i + 1)", 46).foregroundStyle(.tertiary); ForEach(table.columns) { c in cell(c.string(i).map { short($0, c) } ?? "–", 116).foregroundStyle(c.string(i) == nil ? .tertiary : .primary) } }
-                                .background(i % 2 == 1 ? Color.primary.opacity(0.03) : .clear)
-                        }
-                    } header: {
-                        HStack(spacing: 0) { cell("", 46); ForEach(table.columns) { cell($0.name, 116).fontWeight(.semibold).help($0.name) } }.background(Color.panel)
-                    }
+            SwiftUI.Table((0..<rows).map { Line(id: $0) }, selection: $selection) {
+                TableColumn("") { Text("\($0.id + 1)").foregroundStyle(.tertiary).monospacedDigit() }.width(40)
+                TableColumnForEach(table.columns) { c in
+                    TableColumn(c.name == target ? "◎ \(c.name)" : c.name) { l in cell(c, l.id) }.width(min: 50, ideal: 96)
                 }
             }
-            .frame(height: min(320, CGFloat(rows + 1) * 25 + 16))
-            if table.rowCount > rows { Text("Showing the first \(rows) of \(table.rowCount.formatted()) rows").font(.caption).foregroundStyle(.secondary) }
+            .copyable(selection.sorted().map { i in table.columns.map { $0.string(i) ?? "" }.joined(separator: "\t") })
+            .frame(minHeight: fills ? 200 : nil, maxHeight: fills ? .infinity : nil).frame(height: fills ? nil : min(320, CGFloat(rows) * 24 + 40))
+            if table.rowCount > rows { Text("Showing the first \(rows) of \(table.rowCount.formatted()) rows").font(.caption).foregroundStyle(.secondary).padding(.horizontal, fills ? 14 : 0).padding(.bottom, fills ? 6 : 0) }
         }
     }
-    private func short(_ s: String, _ c: Column) -> String { c.isNumeric ? number(Double(s)) : s }
-    private func cell(_ s: String, _ w: CGFloat) -> some View { Text(s).font(.callout.monospacedDigit()).lineLimit(1).frame(width: w, alignment: .leading).padding(.horizontal, 6).padding(.vertical, 4) }
+    private func cell(_ c: Column, _ i: Int) -> some View {
+        let s = c.string(i)
+        return Text(s.map { c.isNumeric ? number(Double($0)) : $0 } ?? "–").monospacedDigit().lineLimit(1).foregroundStyle(s == nil ? .tertiary : .primary)
+    }
 }
 
 // MARK: - Charts
@@ -176,7 +179,7 @@ struct PointChart: View {
                 chart(keptSet).chartForegroundStyleScale(domain: domain, range: colors)
                     .chartLegend(names.count > 1 ? .visible : .hidden).chartXAxisLabel(x).chartYAxisLabel(y).frame(height: height)
             }
-            Button(asTable ? "Show chart" : "Show table") { asTable.toggle() }.buttonStyle(.link).font(.caption)
+            Button { asTable.toggle() } label: { Label(asTable ? "Show Chart" : "Show Table", systemImage: asTable ? "chart.xyaxis.line" : "tablecells") }.buttonStyle(IconStyle()).help(asTable ? "Show the chart" : "Show the numbers as a table")
         }
     }
     private var tableView: EidoCore.Table {

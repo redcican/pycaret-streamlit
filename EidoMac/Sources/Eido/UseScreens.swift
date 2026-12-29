@@ -14,8 +14,18 @@ struct PredictScreen: View {
             Screen {
                 form(fields)
                 batch
-                save
-            }.onChange(of: store.currentID) { reset() }
+            }
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Menu {
+                        Button("Save Model…", systemImage: "square.and.arrow.down") { store.saveModel(finalize: false) }
+                        if store.task != .clustering && store.experiment != nil && store.current?.opened == false { Button("Retrain on All Rows and Save…", systemImage: "arrow.triangle.2.circlepath") { store.saveModel(finalize: true) }.help("Uses the holdout rows for training too. Scores shown stay those of the original model.") }
+                    } label: { Label("Save", systemImage: "square.and.arrow.down") }.help("Save the model with its data preparation in one file")
+                    Button { pick() } label: { Label("Predict a File", systemImage: "doc.badge.gearshape") }.help("Predict every row of a CSV or Excel file").disabled(store.busy != nil)
+                    RunButton(title: "Predict", icon: "sparkles") { predict(fields) }
+                }
+            }
+            .onChange(of: store.currentID) { reset() }
             .onChange(of: store.clusters?.created) { reset() }
             .onChange(of: store.demoTab) { if store.demoTab == 1 { predict(fields) } }
         } else {
@@ -27,8 +37,8 @@ struct PredictScreen: View {
             HStack(alignment: .top, spacing: 24) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 14)], spacing: 10) { ForEach(fields) { FieldInput(field: $0, text: bind($0)) } }.frame(maxWidth: .infinity)
                 result.frame(width: 260, alignment: .leading)
-            }
-            HStack { Spacer(); Button("Predict") { predict(fields) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction) }
+            }.onSubmit { predict(fields) }
+            HStack { Button("Reset Values", systemImage: "arrow.counterclockwise") { reset() }.disabled(values.isEmpty).help("Back to typical values"); Spacer() }
         }
     }
     private func standard(_ f: InputField) -> String { f.isNumeric ? Column.format(f.typical) : (f.options.first ?? "") }
@@ -61,7 +71,7 @@ struct PredictScreen: View {
                     HStack { Text(m.classes[k]).lineLimit(1); ProgressView(value: min(1, max(0, p.probabilities[k]))); Text(p.probabilities[k].formatted(.percent.precision(.fractionLength(0)))).monospacedDigit().frame(width: 40, alignment: .trailing) }.font(.caption)
                 }
                 if p.plausible.count > 1 { Text("Not clear-cut. At \(coverage.formatted(.percent)) confidence it could be \(p.plausible.joined(separator: " or ")).").font(.caption).foregroundStyle(.secondary) }
-            } else { Text("Set the values and choose Predict.").foregroundStyle(.secondary) }
+            } else { Label("Set the values and choose Predict.", systemImage: "sparkles").foregroundStyle(.secondary) }
             if store.task != .clustering {
                 Picker("Confidence", selection: $coverage) { ForEach([0.8, 0.9, 0.95], id: \.self) { Text($0.formatted(.percent)).tag($0) } }.fixedSize().onChange(of: coverage) { single = nil }
             }
@@ -70,10 +80,10 @@ struct PredictScreen: View {
     private var batch: some View {
         Card("Predict a file", note: "Choose a CSV or Excel file with the same columns. Extra columns are kept.") {
             HStack {
-                Button("Choose File…") { pick() }
-                if store.table != nil { Button("Use Current Data") { if let t = store.table { score(t) } } }
+                Button("Choose File…", systemImage: "doc") { pick() }
+                if store.table != nil { Button("Use Current Data", systemImage: "tablecells") { if let t = store.table { score(t) } } }
                 Spacer()
-                if let s = store.scored { Button("Export…") { store.export(s, name: "prediction") } }
+                if let s = store.scored { Button("Export…", systemImage: "square.and.arrow.up") { store.export(s, name: "prediction") } }
             }
             if let s = store.scored { DataGrid(table: s) }
         }
@@ -88,14 +98,6 @@ struct PredictScreen: View {
             guard let m else { throw EidoError("Select a model first.") }
             return try m.score(t, coverage: q)
         }) { if store.currentID == id && store.clusters?.created == c?.created { store.scored = $0 } }     // the model may have changed meanwhile
-    }
-    private var save: some View {
-        Card("Save the model", note: "One file holds the data preparation and the model together.") {
-            HStack {
-                Button("Save Model…") { store.saveModel(finalize: false) }
-                if store.task != .clustering && store.experiment != nil && store.current?.opened == false { Button("Retrain on All Rows and Save…") { store.saveModel(finalize: true) }.help("Uses the holdout rows for training too. Scores shown stay those of the original model.") }
-            }
-        }
     }
 }
 private struct FieldInput: View {
@@ -123,10 +125,12 @@ struct DesignScreen: View {
     }
 }
 private struct DesignBody: View {
-    enum Goal: String, CaseIterable { case reach = "Reach a value", maximize = "As high as possible", minimize = "As low as possible" }
+    enum Goal: String, CaseIterable { case reach = "Reach a value", maximize = "As high as possible", minimize = "As low as possible"
+        var icon: String { switch self { case .reach: return "scope"; case .maximize: return "arrow.up.to.line"; case .minimize: return "arrow.down.to.line" } }
+        var hint: String { switch self { case .reach: return "Aim for one number"; case .maximize: return "Find the highest result"; case .minimize: return "Find the lowest result" } }
+    }
     @Environment(Store.self) private var store
     let e: Experiment, m: TrainedModel
-    @State private var tab = 0
     @State private var goal = Goal.reach
     @State private var wanted = 0.0
     @State private var realism = 0.3
@@ -141,20 +145,25 @@ private struct DesignBody: View {
     @State private var advanced = false
     var body: some View {
         Screen {
-            Picker("", selection: $tab) { Text("Search for Inputs").tag(0); Text("Generate Data").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340, alignment: .leading)
-            if tab == 0 { search } else { generate }
+            if store.designTab == 0 { search } else { generate }
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) { IconTabs(items: [(0, "Find Inputs", "scope"), (1, "Generate Data", "wand.and.stars")], selection: Bindable(store).designTab) }
+            ToolbarItem(placement: .primaryAction) {
+                if store.designTab == 0 { RunButton(title: "Find Inputs", icon: "scope") { find() } } else { RunButton(title: "Generate", icon: "wand.and.stars") { create() } }
+            }
         }
         .onAppear { if wanted == 0 { wanted = Stats.quantile(sorted: e.y.sorted(), 0.9) } }
-        .onChange(of: store.demoTab) { if store.demoTab == 1 { find() } else if store.demoTab == 2 { tab = 1; create() } }
+        .onChange(of: store.demoTab) { if store.demoTab == 1 { find() } else if store.demoTab == 2 { store.designTab = 1; create() } }
     }
     private var reference: EidoCore.Table { EidoCore.Table(columns: e.features.columns + [Column(name: e.target, values: .numeric(e.y))]) }
     @ViewBuilder private var search: some View {
         Card("What should \(e.target) be?", note: "Searches for inputs the model expects to give this result, while staying close to rows that really exist.") {
+            HStack(spacing: 10) { ForEach(Goal.allCases, id: \.self) { g in ChoiceTile(title: g.rawValue, text: g.hint, icon: g.icon, selected: goal == g) { goal = g } } }
             HStack(spacing: 18) {
-                EnumPicker(label: "Goal", selection: $goal).fixedSize()
                 if goal == .reach { NumberRow(label: "Value", value: $wanted).fixedSize(); Text("Seen: \(number(e.y.min())) to \(number(e.y.max()))").font(.callout).foregroundStyle(.secondary) }
             }
-            HStack { Text("Adventurous"); Slider(value: Binding(get: { realism }, set: { realism = $0 }), in: 0...1).frame(width: 200); Text("Realistic") }.font(.callout)
+            HStack { Label("Adventurous", systemImage: "sparkles"); Slider(value: Binding(get: { realism }, set: { realism = $0 }), in: 0...1).frame(width: 200); Label("Realistic", systemImage: "checkmark.shield") }.font(.callout)
         }
         Card("Limits", note: "Start from a row, tick the values you cannot change, and narrow the others if needed.") {
             Stepper(value: $row, in: 0...(e.y.count - 1)) { Text("Starting row \(row + 1), \(e.target) = \(number(e.y[row]))") }.fixedSize()
@@ -162,7 +171,6 @@ private struct DesignBody: View {
                 GridRow { Text("Keep"); Text("Column"); Text("Starting value"); Text("Lowest"); Text("Highest") }.font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(m.fields) { limit($0) }
             }
-            HStack { Spacer(); Button("Find Inputs") { find() }.buttonStyle(.borderedProminent) }
         }
         if let f = found { results(f) }
     }
@@ -193,7 +201,7 @@ private struct DesignBody: View {
         return Card("Suggestions", note: "These are model predictions, not guarantees. Check them in practice, especially when the distance from real rows is large.") {
             if let best = f.predictions.first { Gauge(best: best, start: e.y[row], range: (e.y.min()!)...(e.y.max()!), wanted: goal == .reach ? wanted : nil) }
             DataGrid(table: t)
-            HStack { Spacer(); Button("Export…") { store.export(t, name: "suggestions") } }
+            HStack { Spacer(); Button("Export…", systemImage: "square.and.arrow.up") { store.export(t, name: "suggestions") } }
         }
     }
     private struct Gauge: View {
@@ -210,7 +218,7 @@ private struct DesignBody: View {
     }
     @ViewBuilder private var generate: some View {
         Card("Generate new rows", note: "Learns the shape of your inputs, invents new rows and predicts each one. The copula is fast and suits small files.") {
-            HStack(spacing: 18) { EnumPicker(label: "Method", selection: $kind).fixedSize(); IntRow(label: "Rows", value: $count, range: 10...20000).frame(width: 170, alignment: .leading); Spacer(); Button("Generate") { create() }.buttonStyle(.borderedProminent) }
+            HStack(spacing: 18) { EnumPicker(label: "Method", selection: $kind).fixedSize(); IntRow(label: "Rows", value: $count, range: 10...20000).frame(width: 170, alignment: .leading) }
             if kind != .copula {
                 DisclosureGroup("Training settings", isExpanded: $advanced) {
                     VStack(alignment: .leading) {
@@ -227,7 +235,7 @@ private struct DesignBody: View {
             let p = g["Prediction"]?.numbers ?? []
             Card("Generated rows") {
                 Histogram(values: p, label: "Predicted \(e.target)")
-                HStack { NumberRow(label: "Closest to", value: $wanted).fixedSize(); Spacer(); Button("Export All…") { store.export(g, name: "generated") } }
+                HStack { NumberRow(label: "Closest to", value: $wanted).fixedSize(); Spacer(); Button("Export All…", systemImage: "square.and.arrow.up") { store.export(g, name: "generated") } }
                 Text("Five rows closest to \(number(wanted))").font(.callout.weight(.medium))
                 DataGrid(table: EidoCore.Table(columns: g.columns.filter { $0.name == "Prediction" } + g.columns.filter { $0.name != "Prediction" }).select(rows: InverseDesigner.nearest(p, to: wanted)))
             }
@@ -267,16 +275,17 @@ enum DemoMode {
         await idle(); shoot("0-welcome")
         s.load(URL(fileURLWithPath: data)); await idle(); shoot("1-data")
         if let t = env["EIDO_TASK"], let k = Store.TaskKind(rawValue: t) { s.task = k }
-        s.section = .explore; await idle(); shoot("2-explore"); await shootBottom("2-explore-more")
+        if s.task == .clustering { s.config.ignored = [s.target] }      // the known answer must not shape the clusters
+        s.section = .explore; await idle(); shoot("2-explore"); s.demoTab = 1; await idle(); shoot("2-explore-more"); s.demoTab = 0
         s.section = .prepare; await idle(); s.prepare(); await idle(); shoot("3-prepare")
         s.section = .train; await idle()
         if s.task == .clustering {
             s.cluster("kmeans", k: 3); await idle(); shoot("4-train"); s.section = .analyze; await idle(); shoot("5-analyze")
             if all { await tour(Array(101..<106), "5-analyze") }
         } else if let e = s.experiment {
-            s.compare(["lightgbm", "catboost", "rf", "et", "ridge", "lr", "knn"], folds: 5, crossValidation: true, metric: e.metrics[0]); await idle()
+            s.compare(["lightgbm", "catboost", "rf", "et", "ridge", "lr", "knn"], folds: nil, crossValidation: true, metric: e.metrics[0]); await idle()
             s.autoBlend(e.metrics[0]); await idle()
-            s.train(.single("et", [:]), folds: 5); await idle(); shoot("4-train")
+            s.train(.single("et", [:])); await idle(); shoot("4-train")
             if all { await tour([21, 22, 23], "4-train") }
             s.section = .analyze; await idle(); shoot("5-analyze")
             s.demoTab = 1; await idle(); try? await Task.sleep(for: .seconds(2)); shoot("6-explain"); await shootBottom("6-explain-more")

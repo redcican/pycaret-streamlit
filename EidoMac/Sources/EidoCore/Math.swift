@@ -330,6 +330,12 @@ func lbfgs(_ start: [Double], iterations: Int = 200, tolerance: Double = 1e-6, _
 }
 
 public enum Stats {
+    /// Two-sided 5% critical value of Student's t, by the Cornish-Fisher expansion (within 0.01 from 4 degrees of freedom).
+    static func tCritical(_ v: Double) -> Double {
+        let z = 1.959964, a = (pow(z, 3) + z) / 4, b = (5 * pow(z, 5) + 16 * pow(z, 3) + 3 * z) / 96
+        let c = (3 * pow(z, 7) + 19 * pow(z, 5) + 17 * pow(z, 3) - 15 * z) / 384
+        return z + a / v + b / (v * v) + c / (v * v * v)
+    }
     public static func mean(_ v: [Double]) -> Double { v.isEmpty ? .nan : v.reduce(0, +) / Double(v.count) }
     public static func std(_ v: [Double]) -> Double {
         if v.count < 2 { return 0 }

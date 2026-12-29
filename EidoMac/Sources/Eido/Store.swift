@@ -4,15 +4,32 @@ import EidoCore
 
 struct ModelEntry: Identifiable {
     let id = UUID()
-    let model: TrainedModel
+    var model: TrainedModel
     let cv: CVResult?
     var opened = false      // from a file, so it may expect other columns than the current data
 }
 
+/// Everything set in the Train inspector. It lives in the store, so it survives a visit to another step.
+struct TrainOptions {
+    enum Mode: String, CaseIterable {
+        case compare = "Compare", single = "Single", tune = "Tune", ensemble = "Ensemble"
+        var icon: String { switch self { case .compare: return "list.number"; case .single: return "cube"; case .tune: return "dial.medium"; case .ensemble: return "square.stack.3d.up" } }
+    }
+    enum Kind: String, CaseIterable { case bagging = "Bagging", boosting = "Boosting", blend = "Blend", stack = "Stack" }
+    var mode = Mode.compare
+    var metric = "", cross = true
+    var chosen = Set<String>()
+    var id = "lightgbm", params = Params()
+    var tuneID = "lightgbm", tune = TuneOptions(metric: Metric.regression[0]), tuneFolds = 5
+    var kind = Kind.stack, base = "dt", count = 10, layer = Set<String>(), meta = "ridge", pass = true
+}
+
 @MainActor @Observable
 final class Store {
+    static let shared = Store()
     enum Section: String, CaseIterable, Identifiable {
         case data = "Data", explore = "Explore", prepare = "Prepare", train = "Train", analyze = "Analyze", predict = "Predict", design = "Inverse Design"
+        static let groups: [(String, [Section])] = [("Data", [.data, .explore, .prepare]), ("Model", [.train, .analyze]), ("Use", [.predict, .design])]
         var id: String { rawValue }
         var icon: String {
             switch self {
@@ -26,14 +43,24 @@ final class Store {
             }
         }
     }
-    enum TaskKind: String, CaseIterable, Identifiable { case regression = "Regression", classification = "Classification", clustering = "Clustering"; var id: String { rawValue } }
+    enum TaskKind: String, CaseIterable, Identifiable { case regression = "Regression", classification = "Classification", clustering = "Clustering"
+        var id: String { rawValue }
+        var icon: String { switch self { case .regression: return "chart.line.uptrend.xyaxis"; case .classification: return "tag"; case .clustering: return "circle.hexagongrid" } }
+        var hint: String { switch self { case .regression: return "Predict a number, such as a price or a measurement"; case .classification: return "Predict which group a row belongs to"; case .clustering: return "Find natural groups, with nothing to predict" } }
+    }
 
     var section = Section.data
     var table: EidoCore.Table?
     var fileName: String?
-    var task = TaskKind.regression { didSet { if task != oldValue { invalidate() } } }
-    var target = "" { didSet { if target != oldValue { config.ignored.remove(target); invalidate() } } }
-    var config = PrepConfig() { didSet { if config != oldValue { invalidate() } } }
+    var task = TaskKind.regression {
+        didSet {
+            guard task != oldValue else { return }
+            keepClassShares(); invalidate(); refreshChecks()
+        }
+    }
+    var target = "" { didSet { if target != oldValue { config.ignored.remove(target); invalidate(); refreshChecks() } } }
+    static var defaults: PrepConfig { var c = PrepConfig(); c.repeatBelow = 500; return c }
+    var config = Store.defaults { didSet { if config != oldValue { invalidate(); if config.ignored != oldValue.ignored { refreshChecks() } } } }
     var profile: DataProfile?
 
     var experiment: Experiment?
@@ -46,11 +73,17 @@ final class Store {
     var currentID: UUID? { didSet { if currentID != oldValue { scored = nil; generated = nil } } }
     var clusters: TrainedClusters? { didSet { if clusters?.created != oldValue?.created { scored = nil } } }
     var clusterTuning: [(k: Int, score: Double)] = []
+    var baseline: CVResult?         // what guessing scores, with the folds of the leaderboard
+    var checks: [DataCheck] = []
+    var options = TrainOptions()
+    var inspector = true
+    var designTab = 0
     var generated: EidoCore.Table?
     var scored: EidoCore.Table?
 
     var demoTab = 0             // lets the self check switch tabs
     var busy: String?
+    var busyIn: Section?
     var progress: Double?
     var error: String?
     private var job: Task<Void, Never>?
@@ -59,13 +92,44 @@ final class Store {
     var current: ModelEntry? { models.first { $0.id == currentID } }
     var objective: Objective? { experiment?.objective }
     var defaultMetric: Metric { task == .classification ? Metric.classification[0] : Metric.regression[0] }
-    func badge(_ s: Section) -> Int { s == .train ? (task == .clustering ? 0 : models.count) : 0 }
+    /// The metric chosen for ranking, or the usual one for the task.
+    var rankMetric: Metric { (objective.map(Metric.all(for:)) ?? []).first { $0.id == options.metric } ?? defaultMetric }
+    var canBlend: Bool { busy == nil && blendable.count > 1 }
+    func isDone(_ s: Section) -> Bool {
+        switch s {
+        case .data: return table != nil
+        case .prepare: return experiment != nil || study != nil
+        case .train: return clusters != nil
+        default: return false
+        }
+    }
+    func step(_ d: Int) { let a = Section.allCases, i = a.firstIndex(of: section)! + d; if a.indices.contains(i) { section = a[i] } }
+    func open(_ u: URL) { if u.pathExtension.lowercased() == "eidomodel" { openModel(at: u) } else { section = .data; load(u) } }
 
     /// Results describe one setup, so changing the setup clears them.
     private func invalidate() {
         cancel()
-        experiment = nil; study = nil; leaderboard = []; trials = []; models = []; currentID = nil
+        experiment = nil; study = nil; leaderboard = []; baseline = nil; trials = []; models = []; currentID = nil
         clusters = nil; clusterTuning = []; generated = nil; scored = nil
+    }
+
+    /// Rare classes would otherwise be missing from some folds.
+    private func keepClassShares() { if task == .classification && config.foldStrategy == .kfold { config.stratifySplit = true; config.foldStrategy = .stratified } }
+    func resetConfig() { config = Store.defaults; keepClassShares() }
+
+    private var checking: Task<Void, Never>?
+    /// Looks for problems in the data quietly in the background, whenever the columns or the target change.
+    private func refreshChecks() {
+        checking?.cancel(); checks = []
+        guard let table, let profile else { return }
+        let t = task == .clustering ? nil : target, kind = task == .classification, skip = config.ignored
+        checking = Task { [weak self] in
+            DemoMode.pending += 1; defer { DemoMode.pending -= 1 }
+            try? await Task.sleep(for: .milliseconds(250))
+            if Task.isCancelled { return }
+            let found = await Task.detached(priority: .utility) { DataChecks.run(table, profile: profile, target: t, classification: kind, ignored: skip) }.value
+            if !Task.isCancelled { self?.checks = found }
+        }
     }
 
     // MARK: Background work
@@ -74,7 +138,7 @@ final class Store {
         cancel()
         ticket += 1
         let mine = ticket
-        busy = label; progress = nil
+        busy = label; progress = nil; busyIn = section
         job = Task.detached(priority: .userInitiated) { [weak self] in
             let r = Result { try work() }
             let stopped = Task.isCancelled
@@ -85,7 +149,7 @@ final class Store {
         guard mine == ticket else { return }
         busy = nil; progress = nil
         switch r {
-        case .success(let v): if !stopped { done(v) }
+        case .success(let v): if !stopped { done(v); if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) } }
         case .failure(let e): if !stopped && !(e is CancellationError) { error = e.localizedDescription }
         }
     }
@@ -103,14 +167,15 @@ final class Store {
     func openData() { if let u = chooseFile(Self.dataTypes) { load(u) } }
     func load(_ url: URL, then after: (@MainActor () -> Void)? = nil) {
         run("Reading \(url.lastPathComponent)", { let t = try EidoCore.Table.load(url); return (t, DataProfile(t)) }) { [self] r in
-            invalidate()
+            invalidate(); checks = []
             table = r.0; profile = r.1; fileName = url.lastPathComponent
-            config = PrepConfig()
+            config = Store.defaults
             target = r.0.names.last ?? ""
             if let c = r.0[target] {
                 let distinct = Set(c.strings.compactMap { $0 }).count
                 task = !c.isNumeric || distinct <= 10 ? .classification : .regression
             }
+            keepClassShares(); refreshChecks()
             section = .data
             after?()
         }
@@ -126,13 +191,13 @@ final class Store {
             kind == .clustering ? (nil, try ClusterStudy(table: table, config: c)) : (try Experiment(table: table, target: t, classification: kind == .classification, config: c), nil)
         }) { [self] r in
             experiment = r.0; study = r.1
-            leaderboard = []; trials = []; models = []; currentID = nil; clusters = nil
+            leaderboard = []; baseline = nil; trials = []; models = []; currentID = nil; clusters = nil
             after?()
         }
     }
     func compare(_ ids: Set<String>, folds: Int?, crossValidation: Bool, metric: Metric, then after: (@MainActor () -> Void)? = nil) {
         guard let e = experiment else { return }
-        leaderboard = []
+        leaderboard = []; baseline = nil
         let total = Double(ids.count)
         let add: (LeaderboardRow) -> Void = { [weak self, mine = ticket + 2] row in
             DispatchQueue.main.async { MainActor.assumeIsolated {
@@ -140,7 +205,13 @@ final class Store {
                 s.leaderboard.append(row); s.progress = Double(s.leaderboard.count) / total; s.busy = "Comparing models: \(row.name) done"
             } }
         }
-        run("Comparing \(ids.count) models", { try e.compare(Array(ids), folds: folds, crossValidation: crossValidation, onRow: add) }) { _ in after?() }
+        let base: (CVResult) -> Void = { [weak self, mine = ticket + 2] b in
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let s = self, s.ticket == mine { s.baseline = b } } }
+        }
+        run("Comparing \(ids.count) models", {
+            if crossValidation, let b = try? e.baseline(folds: folds) { base(b) }
+            try e.compare(Array(ids), folds: folds, crossValidation: crossValidation, onRow: add)
+        }) { _ in after?() }
     }
     func train(_ r: Recipe, cv known: CVResult? = nil, folds: Int? = nil, crossValidation: Bool = true, then after: (@MainActor () -> Void)? = nil) {
         guard let e = experiment else { return }
@@ -161,15 +232,34 @@ final class Store {
         }
         run("Tuning \(Catalog.find(id, e.objective)?.name ?? id)", { () -> ModelEntry in
             let (r, cv) = try e.tune(id, options: options, onTrial: add)
-            return ModelEntry(model: try e.train(r, cv: cv), cv: cv)
+            var m = try e.train(r, cv: cv)
+            if case .single(_, let p) = r, p != Catalog.find(id, e.objective)?.defaults { m.name += " (tuned)" }
+            return ModelEntry(model: m, cv: cv)
         }) { [self] m in models.insert(m, at: 0); currentID = m.id }
+    }
+    /// Compared models plus trained ones with their own settings, such as tuned models.
+    private var blendable: [LeaderboardRow] {
+        let known = leaderboard.filter { $0.result.map { $0.folds.count > 1 } ?? false }
+        return known + models.compactMap { m in
+            guard !m.opened, let cv = m.cv, !known.contains(where: { $0.recipe == m.model.recipe }) else { return nil }
+            if case .blend = m.model.recipe { return nil }
+            return LeaderboardRow(id: m.id.uuidString, name: m.model.name, recipe: m.model.recipe, result: cv, failure: nil)
+        }
+    }
+    func remove(_ id: UUID) {
+        models.removeAll { $0.id == id }
+        if currentID == id { currentID = models.first?.id }
+    }
+    func rename(_ id: UUID, _ name: String) {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        if !n.isEmpty, let i = models.firstIndex(where: { $0.id == id }) { models[i].model.name = n }
     }
     func autoBlend(_ metric: Metric) {
         guard let e = experiment else { return }
-        let rows = leaderboard
+        let rows = blendable
         run("Building the best blend", { () -> ModelEntry in
             guard let r = e.bestBlend(rows, metric: metric) else { throw EidoError("Compare at least two models with cross validation first.") }
-            let cv = try e.crossValidate(r)
+            let cv = try e.crossValidate(r, fresh: true)      // the weights were chosen on the usual folds
             return ModelEntry(model: try e.train(r, cv: cv), cv: cv)
         }) { [self] m in models.insert(m, at: 0); currentID = m.id }
     }

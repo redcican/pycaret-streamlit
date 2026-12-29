@@ -106,9 +106,10 @@ enum Folds {
         let n = y.count, k = max(2, min(count, n))
         var rng = SeededRandom(seed), out = [[Int]](repeating: [], count: k)
         if strategy == .group, let groups {
-            // Largest groups first, always into the emptiest fold.
-            for g in Dictionary(grouping: 0..<n, by: { groups[$0] }).sorted(by: { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.key < $1.key }) {
-                out[out.indices.min { out[$0].count < out[$1].count }!] += g.value
+            // Roughly the largest groups first, always into the emptiest fold. The jitter lets another seed give other folds.
+            let sized = Dictionary(grouping: 0..<n, by: { groups[$0] }).sorted { $0.key < $1.key }.map { (rows: $0.value, rank: Double($0.value.count) * (0.75 + 0.5 * rng.uniform())) }
+            for g in sized.sorted(by: { $0.rank > $1.rank }) {
+                out[out.indices.min { out[$0].count < out[$1].count }!] += g.rows
             }
             return out.filter { !$0.isEmpty }.map { $0.sorted() }
         }
@@ -129,9 +130,26 @@ public struct CVResult: Sendable {
     public let seconds: Double
     let outOfFold: Matrix       // in the model's own target space
     let evaluated: [Int]        // training rows with an out-of-fold prediction
+    var sizes: [Int] = []       // validation rows per fold
+    var testShare = 0.0         // validation rows per training row, for the corrected test
+    public var repeats = 1
+}
+
+extension CVResult {
+    /// Whether the difference to `other` could be chance: the corrected resampled t-test of Nadeau and Bengio at 5%.
+    /// Folds share training rows, so an ordinary t-test would call too many differences real. Nil when the folds differ.
+    public func tied(with other: CVResult, on m: Metric) -> Bool? {
+        guard folds.count == other.folds.count, folds.count > 2, sizes == other.sizes else { return nil }
+        let d = zip(folds, other.folds).map { ($0[m.id] ?? .nan) - ($1[m.id] ?? .nan) }
+        if d.contains(where: { !$0.isFinite }) { return nil }
+        let n = Double(d.count), mean = Stats.mean(d), v = pow(Stats.std(d), 2)
+        if v < 1e-24 { return abs(mean) < 1e-12 }
+        return abs(mean) / (v * (1 / n + testShare)).squareRoot() < Stats.tCritical(n - 1)
+    }
 }
 
 public struct LeaderboardRow: Sendable, Identifiable {
+    public init(id: String, name: String, recipe: Recipe, result: CVResult?, failure: String?) { self.id = id; self.name = name; self.recipe = recipe; self.result = result; self.failure = failure }
     public let id: String
     public let name: String
     public let recipe: Recipe
@@ -176,7 +194,8 @@ public final class Experiment: @unchecked Sendable {
     let trainGroups: [String]?          // one per row of Xtrain, when groups are kept whole
     public let XtrainRaw: Matrix        // every training row, in trainRows order
     public let Xtest: Matrix
-    private var foldCache: [Int: [Fold]] = [:]
+    private struct FoldKey: Hashable { let count: Int, seed: Int }
+    private var foldCache: [FoldKey: [Fold]] = [:]
     private let lock = NSLock()
 
     public init(table: Table, target: String, classification: Bool, config: PrepConfig) throws {
@@ -256,20 +275,21 @@ public final class Experiment: @unchecked Sendable {
     public var metrics: [Metric] { Metric.all(for: objective) }
 
     /// Preprocessing is refitted inside every fold, so validation rows never leak into it. Folds are cached and shared by all models.
-    func folds(_ count: Int) throws -> [Fold] {
+    func folds(_ count: Int, shift: Int = 0) throws -> [Fold] {
         lock.lock(); defer { lock.unlock() }
-        if let f = foldCache[count] { return f }
+        let key = FoldKey(count: count, seed: config.seed &+ shift)
+        if let f = foldCache[key] { return f }
         var groups: [String]?
         if config.foldStrategy == .group {
             guard let g = config.groupColumn, let c = features[g] else { throw EidoError("Choose the column that defines the groups.") }
             groups = trainRows.map { c.string($0) ?? "" }
         }
-        let split = Folds.make(yTrain, objective, count: count, strategy: config.foldStrategy, groups: groups, seed: config.seed)
+        let split = Folds.make(yTrain, objective, count: count, strategy: config.foldStrategy, groups: groups, seed: key.seed)
         let made = parallelMap(split.count) { f -> Result<Fold, Error> in Result {
             try self.fold(train: Folds.others(split, f), validate: split[f])
         } }
         let out = try made.map { try $0.get() }
-        foldCache[count] = out
+        foldCache[key] = out
         return out
     }
 
@@ -305,17 +325,42 @@ public final class Experiment: @unchecked Sendable {
         return try parts.map { try $0.get() }
     }
 
-    public func crossValidate(_ r: Recipe, folds count: Int? = nil) throws -> CVResult {
-        let fs = try folds(count ?? config.folds)
+    /// Folds and repeats used when no fold count is asked for.
+    /// Group folds are not repeated: with few groups every repeat would hold the same folds.
+    public var scheme: (folds: Int, repeats: Int) { config.foldStrategy != .group && trainRows.count <= config.repeatBelow ? (5, 5) : (config.folds, 1) }
+
+    /// `fresh` scores on splits that no earlier choice has seen, which takes most of the luck out of a tuned model or a blend.
+    public func crossValidate(_ r: Recipe, folds count: Int? = nil, fresh: Bool = false) throws -> CVResult {
+        let (k, repeats) = count.map { ($0, 1) } ?? scheme, shift = fresh ? 7001 : 0
+        let sets = try (0..<repeats).map { try folds(k, shift: shift + $0 * 101) }
         let start = Date()
-        return collect(try run(r, fs), Date().timeIntervalSince(start))
+        var all = [(Fold, Matrix, Scores)]()
+        for s in sets { if Task.isCancelled { throw CancellationError() }; all += try run(r, s) }
+        return collect(all, Date().timeIntervalSince(start), oofFrom: sets[0].count)
     }
-    private func collect(_ parts: [(Fold, Matrix, Scores)], _ seconds: Double) -> CVResult {
+    /// What guessing scores: the average of the training rows, or how common each class is.
+    public func baseline(folds count: Int? = nil) throws -> CVResult {
+        let (k, repeats) = count.map { ($0, 1) } ?? scheme
+        let parts = try (0..<repeats).flatMap { try folds(k, shift: $0 * 101) }.map { f -> (Fold, Matrix, Scores) in
+            let p = guess(f.train.map { trainRows[$0] }, rows: f.rows.count)
+            return (f, p, Metrics.score(f.rows.map { yTrain[$0] }, p, objective))
+        }
+        return collect(parts, 0, oofFrom: k)
+    }
+    public var baselineHoldout: Scores { Metrics.score(yTest, guess(trainRows, rows: testRows.count), objective) }
+    private func guess(_ from: [Int], rows: Int) -> Matrix {
+        var p = [Double](repeating: 0, count: objective.outputs)
+        if objective.isClassification { for i in from { p[Int(y[i])] += 1 / Double(from.count) } } else { p[0] = Stats.mean(from.map { y[$0] }) }
+        return Matrix(rows: rows, cols: p.count, data: (0..<rows).flatMap { _ in p })
+    }
+    /// Out-of-fold predictions come from the first `oofFrom` parts only. Averaging repeats would make single models look steadier than they are.
+    private func collect(_ parts: [(Fold, Matrix, Scores)], _ seconds: Double, oofFrom: Int = .max) -> CVResult {
         var oof = Matrix(rows: trainRows.count, cols: objective.outputs), rows = [Int]()
-        for (f, p, _) in parts { rows += f.rows; for (q, i) in f.rows.enumerated() { for k in 0..<p.cols { oof[i, k] = p[q, k] } } }
+        for (f, p, _) in parts.prefix(oofFrom) { rows += f.rows; for (q, i) in f.rows.enumerated() { for k in 0..<p.cols { oof[i, k] = p[q, k] } } }
         var mean = Scores(), std = Scores()
         for m in metrics { let v = parts.map { $0.2[m.id] ?? .nan }.filter { !$0.isNaN }; mean[m.id] = Stats.mean(v); std[m.id] = Stats.std(v) }
-        return CVResult(folds: parts.map(\.2), mean: mean, std: std, seconds: seconds, outOfFold: oof, evaluated: rows.sorted())
+        return CVResult(folds: parts.map(\.2), mean: mean, std: std, seconds: seconds, outOfFold: oof, evaluated: rows.sorted(), sizes: parts.map(\.0.rows.count),
+                        testShare: Stats.mean(parts.map { Double($0.0.rows.count) / Double(max(1, $0.0.train.count)) }), repeats: max(1, oofFrom == .max ? 1 : parts.count / max(1, oofFrom)))
     }
 
     /// Trains without cross validation and scores on the holdout rows instead.
@@ -326,7 +371,7 @@ public final class Experiment: @unchecked Sendable {
     }
 
     public func compare(_ ids: [String]? = nil, folds: Int? = nil, crossValidation: Bool = true, onRow: (LeaderboardRow) -> Void) throws {
-        if crossValidation { _ = try self.folds(folds ?? config.folds) }
+        if crossValidation { _ = try self.folds(folds ?? scheme.folds) }
         for a in Catalog.algorithms(for: objective) where ids?.contains(a.id) ?? true {
             if Task.isCancelled { return }
             let r = Recipe.single(a.id, [:])
@@ -342,7 +387,7 @@ public final class Experiment: @unchecked Sendable {
     public func tune(_ id: String, base: Params = [:], options t: TuneOptions, onTrial: (TrialRecord) -> Void) throws -> (Recipe, CVResult) {
         guard let a = Catalog.find(id, objective) else { throw EidoError("Unknown model.") }
         let start = a.defaults.merging(base) { $1 }
-        let baseline = try crossValidate(.single(id, start), folds: t.folds)
+        let baseline = try crossValidate(.single(id, start), folds: t.folds ?? config.folds)
         var best: (Recipe, CVResult)?
         let fs = try folds(t.folds ?? config.folds), first = max(1, fs.count / 3), key = t.metric.id
         let sign = t.metric.higherIsBetter ? 1.0 : -1.0
@@ -381,9 +426,15 @@ public final class Experiment: @unchecked Sendable {
                 onTrial(TrialRecord(id: i + 1, params: p, score: v, std: c.std[key] ?? 0, pruned: false))
             } catch { onTrial(TrialRecord(id: i + 1, params: p, score: .nan, std: 0, pruned: true)) }
         }
-        guard let b = best else { return (.single(id, start), baseline) }
-        if t.chooseBetter && !t.metric.isBetter(b.1.mean[key] ?? .nan, than: baseline.mean[key] ?? .nan) { return (.single(id, start), baseline) }
-        return b
+        // The best of many trials is partly the luckiest, so the score that is kept comes from new folds.
+        let plain = Recipe.single(id, start)
+        guard let b = best else { return (plain, try crossValidate(plain, fresh: true)) }
+        let tuned = try crossValidate(b.0, fresh: true)
+        if t.chooseBetter {
+            let kept = try crossValidate(plain, fresh: true)
+            if !t.metric.isBetter(tuned.mean[key] ?? .nan, than: kept.mean[key] ?? .nan) { return (plain, kept) }
+        }
+        return (b.0, tuned)
     }
     static func grid(_ s: [ParamSpec], limit: Int, _ rng: inout SeededRandom) -> [[Double]] {
         let k = max(2, min(5, Int(pow(Double(limit), 1 / Double(s.count)).rounded(.up))))

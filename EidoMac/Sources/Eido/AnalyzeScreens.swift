@@ -64,28 +64,59 @@ private enum Plot: String, CaseIterable, Identifiable {
         }
     }
 }
+extension Plot {
+    var icon: String {
+        switch self {
+        case .actual: return "chart.dots.scatter"
+        case .residuals: return "plusminus"
+        case .errors: return "chart.bar"
+        case .cooks: return "scalemass"
+        case .roc: return "chart.line.uptrend.xyaxis"
+        case .pr: return "target"
+        case .threshold: return "slider.horizontal.below.rectangle"
+        case .confusion: return "square.grid.2x2"
+        case .report: return "list.bullet.rectangle"
+        case .calibration: return "gauge.with.dots.needle.50percent"
+        case .boundary: return "square.split.diagonal"
+        case .radviz: return "circle.dashed"
+        case .learning: return "graduationcap"
+        case .validation: return "slider.horizontal.3"
+        case .elimination: return "line.3.horizontal.decrease"
+        case .pca, .tsne: return "map"
+        }
+    }
+}
 private struct AnalyzeBody: View {
     @Environment(Store.self) private var store
     let e: Experiment, m: ModelEntry
-    @State private var plot = Plot.actual
+    @State private var plot: Plot?
     @State private var tab = 0
+    private var all: [Plot] { e.objective.isClassification ? Plot.classification : Plot.regression }
     var body: some View {
-        Screen {
-            HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "Holdout \(k.id)", value: number(m.model.testScores[k.id]), detail: m.cv.map { "CV \(number($0.mean[k.id])) ± \(number($0.std[k.id]))" }) } }.fixedSize(horizontal: false, vertical: true)
-            Picker("", selection: $tab) { Text("Performance").tag(0); Text("Explain").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300, alignment: .leading)
-            if tab == 0 {
-                Card(plot.rawValue, note: plot.note) {
-                    Picker("Chart", selection: $plot) { ForEach(e.objective.isClassification ? Plot.classification : Plot.regression) { Text($0.rawValue).tag($0) } }.frame(maxWidth: 380, alignment: .leading)
-                    PlotView(e: e, m: m.model, plot: plot).id(plot)
+        Group {
+            switch tab {
+            case 0: Screen { scores; TrustPanel(e: e, m: m) }
+            case 1:
+                let p = plot ?? all[0]
+                HSplitView {
+                    List(selection: Binding<Plot?>(get: { p }, set: { if let q = $0 { plot = q } })) { ForEach(all) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 320, maxHeight: .infinity)
+                    Screen { Card(p.rawValue, note: p.note) { PlotView(e: e, m: m.model, plot: p).id(p) } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 }
-            } else { ExplainPanel(e: e, m: m.model) }
+            default: Screen { ExplainPanel(e: e, m: m.model) }
+            }
         }
-        .onAppear { if e.objective.isClassification && plot == .actual { plot = .confusion } }
+        .toolbar {
+            ToolbarItem(placement: .principal) { IconTabs(items: [(0, "Trust", "checkmark.seal"), (1, "Performance", "chart.xyaxis.line"), (2, "Explain", "lightbulb")], selection: $tab) }
+            ToolbarItem(placement: .primaryAction) { Button { store.section = .predict } label: { Label("Predict", systemImage: "sparkles").labelStyle(.titleAndIcon) }.help("Use this model on new rows") }
+        }
         .onChange(of: store.demoTab) {
-            let d = store.demoTab, all = e.objective.isClassification ? Plot.classification : Plot.regression
-            tab = (1..<100).contains(d) ? 1 : 0
+            let d = store.demoTab
+            tab = d >= 100 ? 1 : (d > 0 ? 2 : 0)
             if d >= 100 && d - 100 < all.count { plot = all[d - 100] }
         }
+    }
+    private var scores: some View {
+        HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "Holdout \(k.id)", value: number(m.model.testScores[k.id]), detail: m.cv.map { "CV \(number($0.mean[k.id])) ± \(number($0.std[k.id]))" }) } }.fixedSize(horizontal: false, vertical: true)
     }
 }
 private struct PlotView: View {
@@ -196,7 +227,9 @@ private struct RadVizView: View {
 // MARK: - Explanations
 
 private struct ExplainPanel: View {
-    enum View_: String, CaseIterable { case bar = "Importance", swarm = "Beeswarm", heat = "Heatmap", spread = "Spread" }
+    enum View_: String, CaseIterable { case bar = "Importance", swarm = "Beeswarm", heat = "Heatmap", spread = "Spread"
+        var icon: String { switch self { case .bar: return "chart.bar.doc.horizontal"; case .swarm: return "circle.grid.3x3.fill"; case .heat: return "square.grid.3x3.fill"; case .spread: return "arrow.left.and.right" } }
+    }
     let e: Experiment, m: TrainedModel
     @Environment(Store.self) private var store
     @State private var output = 0
@@ -210,7 +243,7 @@ private struct ExplainPanel: View {
         }
         Computed(key: "shap\(output)", work: { Explainer.shap(m, e.XtrainRaw.selectRows(Array(0..<min(200, e.XtrainRaw.rows))), background: e.XtrainRaw, output: output) }) { s in
             Card("What the model relies on", note: "SHAP values for \(s.values.rows) training rows, in \(s.unit). \(s.exact ? "These are exact." : "These are estimated by sampling.")") {
-                Picker("", selection: $kind) { ForEach(View_.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420, alignment: .leading)
+                IconTabs(items: View_.allCases.map { ($0, $0.rawValue, $0.icon) }, selection: $kind)
                 switch kind {
                 case .bar: BarList(items: s.ranking.prefix(top).map { .init(id: $0.feature, name: s.features[$0.feature], value: $0.importance) })
                 case .swarm: Beeswarm(s: s, top: top)
@@ -295,7 +328,9 @@ private struct ShapSpread: View {
 // MARK: - Clusters
 
 struct ClusterAnalyzeScreen: View {
-    enum View_: String, CaseIterable { case pca = "Cluster map (PCA)", tsne = "Cluster map (t-SNE)", elbow = "Elbow", silhouette = "Silhouette", distance = "Distance between clusters", distribution = "Distribution" }
+    enum View_: String, CaseIterable { case pca = "Cluster map (PCA)", tsne = "Cluster map (t-SNE)", elbow = "Elbow", silhouette = "Silhouette", distance = "Distance between clusters", distribution = "Distribution"
+        var icon: String { switch self { case .pca, .tsne: return "map"; case .elbow: return "chart.line.downtrend.xyaxis"; case .silhouette: return "chart.bar.doc.horizontal"; case .distance: return "arrow.left.and.right"; case .distribution: return "chart.bar" } }
+    }
     @Environment(Store.self) private var store
     @State private var kind = View_.pca
     @State private var column = ""
@@ -303,11 +338,9 @@ struct ClusterAnalyzeScreen: View {
         if let s = store.study {
             if let c = store.clusters {
                 let names = c.model.labels.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" }
-                Screen {
-                    Card(kind.rawValue, note: note) {
-                        Picker("Chart", selection: $kind) { ForEach(View_.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(maxWidth: 380, alignment: .leading)
-                        chart(s, c, names).id("\(c.created)\(kind.rawValue)")
-                    }
+                HSplitView {
+                    List(selection: Binding<View_?>(get: { kind }, set: { if let k = $0 { kind = k } })) { ForEach(View_.allCases, id: \.self) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 320, maxHeight: .infinity)
+                    Screen { Card(kind.rawValue, note: note) { chart(s, c, names).id("\(c.created)\(kind.rawValue)") } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 }.onChange(of: store.demoTab) { if (100..<106).contains(store.demoTab) { kind = View_.allCases[store.demoTab - 100] } }
             } else { EmptyPrompt(title: "Find clusters first", text: "Choose a method in Train.", icon: "cpu", action: "Go to Train") { store.section = .train } }
         } else { NeedsSetup() }

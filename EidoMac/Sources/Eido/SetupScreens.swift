@@ -7,106 +7,120 @@ struct DataScreen: View {
     @State private var over = false
     var body: some View {
         Group { if store.table == nil { welcome } else { loaded } }
-            .dropDestination(for: URL.self) { urls, _ in if let u = urls.first { store.load(u) }; return !urls.isEmpty } isTargeted: { over = $0 }
+            .dropDestination(for: URL.self) { urls, _ in if let u = urls.first { store.open(u) }; return !urls.isEmpty } isTargeted: { over = $0 }
             .overlay { if over { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8])).padding(8) } }
     }
     private var welcome: some View {
         VStack(spacing: 18) {
-            Image(systemName: "square.and.arrow.down.on.square").font(.system(size: 46, weight: .light)).foregroundStyle(.secondary)
+            Image(systemName: "square.and.arrow.down.on.square").font(.system(size: 52, weight: .light)).foregroundStyle(over ? Color.accentColor : .secondary).symbolEffect(.bounce, value: over)
             Text("Drop a CSV or Excel file here").font(.title2.weight(.semibold))
             Text("Everything runs on this Mac. Your data is never uploaded.").foregroundStyle(.secondary)
-            Button("Open Data…") { store.openData() }.buttonStyle(.borderedProminent).controlSize(.large)
             HStack {
-                sample("Elongation (regression)", "Elongation_tiny_regression")
-                sample("Iris (classification)", "iris")
-            }
+                Button("Open Data…", systemImage: "folder") { store.openData() }.buttonStyle(.borderedProminent)
+                Button("Open Model…", systemImage: "shippingbox") { store.openModel() }
+            }.controlSize(.large)
+            HStack(spacing: 10) {
+                sample("Elongation", "Sample for predicting a number", "chart.line.uptrend.xyaxis", "Elongation_tiny_regression")
+                sample("Iris", "Sample for predicting a class", "leaf", "iris")
+            }.frame(width: 520).padding(.top, 8)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    @ViewBuilder private func sample(_ title: String, _ file: String) -> some View { if let u = Store.sample(file) { Button("Try \(title)") { store.load(u) }.buttonStyle(.link) } }
+    @ViewBuilder private func sample(_ title: String, _ text: String, _ icon: String, _ file: String) -> some View { if let u = Store.sample(file) { ChoiceTile(title: title, text: text, icon: icon, selected: false) { store.load(u) } } }
     private var loaded: some View {
         @Bindable var store = store
         let t = store.table!
-        return Screen {
-            Card("What do you want to do?") {
-                Picker("Task", selection: $store.task) { ForEach(Store.TaskKind.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420, alignment: .leading)
-                if store.task != .clustering { Picker("Predict this column", selection: $store.target) { ForEach(t.names, id: \.self) { Text($0).tag($0) } }.frame(maxWidth: 420, alignment: .leading) }
-                Text(hint).font(.callout).foregroundStyle(.secondary)
-                HStack {
-                    Button("Explore") { store.section = .explore }
-                    Button("Continue to Prepare") { store.section = .prepare }.buttonStyle(.borderedProminent)
-                    Spacer()
-                    Button("Open Another File…") { store.openData() }
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) { ForEach(Store.TaskKind.allCases) { k in ChoiceTile(title: k.rawValue, text: k.hint, icon: k.icon, selected: store.task == k) { store.task = k } } }
+                HStack(spacing: 18) {
+                    if store.task != .clustering {
+                        Picker(selection: $store.target) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "textformat").tag(n) } } label: { Label("Predict", systemImage: "scope") }.frame(maxWidth: 300)
+                    }
+                    if let p = store.profile {
+                        fact("tablecells", "\(p.rows.formatted()) rows, \(p.columns.count) columns")
+                        fact("square.dashed", p.missingCells == 0 ? "No missing cells" : "\(p.missingCells.formatted()) missing cells")
+                        fact("doc.on.doc", p.duplicates == 0 ? "No duplicate rows" : "\(p.duplicates.formatted()) duplicate rows")
+                    }
                 }
+                ChecksPanel()
+            }.padding(16)
+            Divider()
+            PaneHeader(title: store.fileName ?? "Data", icon: "tablecells", note: store.task == .clustering ? nil : "◎ marks the column to predict") { EmptyView() }
+            Divider()
+            DataGrid(table: t, fills: true, target: store.task == .clustering ? nil : store.target)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { store.section = .explore } label: { Label("Explore", systemImage: "chart.bar.xaxis").labelStyle(.titleAndIcon) }.help("Look at every column")
+                RunButton(title: "Prepare", icon: "wand.and.stars") { store.section = .prepare; if !store.isDone(.prepare) { store.prepare() } }
             }
-            if let p = store.profile {
-                HStack(spacing: 12) {
-                    Stat(label: "Rows", value: p.rows.formatted()); Stat(label: "Columns", value: "\(p.columns.count)", detail: "\(p.columns.filter(\.isNumeric).count) numeric")
-                    Stat(label: "Missing cells", value: p.missingCells.formatted()); Stat(label: "Duplicate rows", value: p.duplicates.formatted())
-                }.fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(store.profile?.columns.filter { $0.isRowNumber && $0.name != store.target && !store.config.ignored.contains($0.name) } ?? []) { c in
-                HStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warning)
-                    Text("\(c.name) looks like a row number. A model can use it to learn the order of the file, which makes scores look better than they are.").fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button("Ignore \(c.name)") { store.config.ignored.insert(c.name) }
-                }.padding(14).background(Color.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-            }
-            Card("Preview") { DataGrid(table: t) }
         }
     }
-    private var hint: String {
-        switch store.task {
-        case .regression: return "Regression predicts a number, such as a price or a measurement."
-        case .classification: return "Classification predicts which group a row belongs to."
-        case .clustering: return "Clustering finds natural groups without a column to predict."
-        }
-    }
+    private func fact(_ icon: String, _ text: String) -> some View { Label(text, systemImage: icon).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
 }
 
 struct ExploreScreen: View {
     @Environment(Store.self) private var store
     @State private var chosen: String?
+    @State private var search = ""
+    private static let map = "\u{0}correlation"
     var body: some View {
         if let p = store.profile {
-            Screen {
-                if let c = p.columns.first(where: { $0.name == chosen }) ?? p.columns.first { detail(c) }
-                Card("Columns", note: "Select a column to see it in detail.") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12)], spacing: 12) { ForEach(p.columns) { tile($0) } }
-                }
-                if p.correlationNames.count > 1 {
-                    Card("Correlation", note: "How strongly numeric columns move together. Blue is positive and red is negative.") {
-                        HeatGrid(rows: p.correlationNames, cols: p.correlationNames, text: { String(format: "%.2f", p.correlation[$0, $1]) }, color: { Color.diverging(p.correlation[$0, $1]) }, cell: 44)
+            HSplitView {
+                List(selection: $chosen) {
+                    if p.correlationNames.count > 1 { SideRow(title: "Correlation", icon: "square.grid.3x3.fill", detail: "All numeric columns").tag(Self.map) }
+                    SwiftUI.Section("Columns") {
+                        ForEach(p.columns.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { c in
+                            HStack {
+                                SideRow(title: c.name, icon: c.isNumeric ? "number" : "textformat", detail: c.notes.first ?? (c.missing > 0 ? "\(c.missing) missing" : "\(c.distinct) distinct"))
+                                Spacer(minLength: 4)
+                                ColumnBars(profile: c, axes: false).frame(width: 54, height: 24).allowsHitTesting(false)
+                            }.tag(c.name)
+                            .contextMenu {
+                                if store.config.ignored.contains(c.name) { Button("Use Column", systemImage: "eye") { store.config.ignored.remove(c.name) } }
+                                else if c.name != store.target || store.task == .clustering { Button("Ignore Column", systemImage: "eye.slash") { store.config.ignored.insert(c.name) } }
+                                if store.task != .clustering && c.name != store.target { Button("Predict This Column", systemImage: "scope") { store.target = c.name } }
+                            }
+                        }
                     }
                 }
+                .searchable(text: $search, placement: .toolbar, prompt: "Find a column")
+                .frame(minWidth: 220, idealWidth: 270, maxWidth: 380, maxHeight: .infinity)
+                Screen {
+                    if chosen == Self.map {
+                        Card("Correlation", note: "How strongly numeric columns move together. Blue is positive and red is negative.") {
+                            HeatGrid(rows: p.correlationNames, cols: p.correlationNames, text: { String(format: "%.2f", p.correlation[$0, $1]) }, color: { Color.diverging(p.correlation[$0, $1]) }, cell: 44)
+                        }
+                    } else if let c = p.columns.first(where: { $0.name == chosen }) ?? p.columns.first { detail(c) }
+                }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
             }
+            .onAppear { if chosen == nil { chosen = p.columns.first?.name } }
+            .onChange(of: store.demoTab) { if store.demoTab == 1 { chosen = Self.map } }
+            .toolbar { ToolbarItem(placement: .primaryAction) { RunButton(title: "Prepare", icon: "wand.and.stars") { store.section = .prepare; if !store.isDone(.prepare) { store.prepare() } } } }
         } else { NeedsData() }
     }
-    private func tile(_ c: ColumnProfile) -> some View {
-        Button { chosen = c.name } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack { Text(c.name).font(.callout.weight(.medium)).lineLimit(1); Spacer(); Image(systemName: c.isNumeric ? "number" : "textformat").foregroundStyle(.secondary) }
-                ColumnBars(profile: c, axes: false).frame(height: 46)
-                Text(c.notes.first ?? (c.missing > 0 ? "\(c.missing) missing" : "\(c.distinct) distinct")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(10).background(chosen == c.name ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
     private func detail(_ c: ColumnProfile) -> some View {
-        Card(c.name, note: c.notes.isEmpty ? nil : c.notes.joined(separator: ". ")) {
-            HStack(alignment: .top, spacing: 24) {
-                ColumnBars(profile: c).frame(height: 230)
-                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 5) {
-                    fact("Missing", "\(c.missing)"); fact("Distinct", "\(c.distinct)")
-                    if c.isNumeric {
-                        fact("Mean", number(c.mean)); fact("Std deviation", number(c.std)); fact("Minimum", number(c.min)); fact("Lower quartile", number(c.q1))
-                        fact("Median", number(c.median)); fact("Upper quartile", number(c.q3)); fact("Maximum", number(c.max)); fact("Outliers", "\(c.outliers)")
-                    }
-                }.frame(width: 210, alignment: .leading)
+        Group {
+            HStack(spacing: 10) {
+                Label(c.name, systemImage: c.isNumeric ? "number" : "textformat").font(.title2.weight(.semibold))
+                if c.name == store.target && store.task != .clustering { Tag(text: "to predict", icon: "scope", color: .accentColor) }
+                Spacer()
+                if c.name != store.target || store.task == .clustering {
+                    let off = store.config.ignored.contains(c.name)
+                    Button(off ? "Use Column" : "Ignore Column", systemImage: off ? "eye" : "eye.slash") { if off { store.config.ignored.remove(c.name) } else { store.config.ignored.insert(c.name) } }.help(off ? "Let models use this column again" : "Leave this column out of every model")
+                }
+            }
+            ForEach(c.notes, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
+            Card { ColumnBars(profile: c).frame(height: 280) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], spacing: 10) {
+                Stat(label: "Missing", value: c.missing.formatted()); Stat(label: "Distinct", value: c.distinct.formatted())
+                if c.isNumeric {
+                    Stat(label: "Mean", value: number(c.mean)); Stat(label: "Std deviation", value: number(c.std)); Stat(label: "Minimum", value: number(c.min)); Stat(label: "Lower quartile", value: number(c.q1))
+                    Stat(label: "Median", value: number(c.median)); Stat(label: "Upper quartile", value: number(c.q3)); Stat(label: "Maximum", value: number(c.max)); Stat(label: "Outliers", value: "\(c.outliers)")
+                }
             }
         }
     }
-    private func fact(_ a: String, _ b: String) -> some View { GridRow { Text(a).foregroundStyle(.secondary); Text(b).monospacedDigit() }.font(.callout) }
 }
 struct NeedsData: View {
     @Environment(Store.self) private var store
@@ -127,12 +141,17 @@ struct PrepareScreen: View {
                 Form { general(t); cleaning(t); features(t); selection; if store.task != .clustering { unsupervised } }.formStyle(.grouped)
                 Divider()
                 HStack {
-                    if let s = summary { Label(s, systemImage: "checkmark.circle.fill").foregroundStyle(Color.good) } else { Text("Defaults suit most files. Change only what you need.").foregroundStyle(.secondary) }
+                    if let s = summary { Label(s, systemImage: "checkmark.circle.fill").symbolRenderingMode(.multicolor) } else { Label("Defaults suit most files. Change only what you need.", systemImage: "lightbulb").foregroundStyle(.secondary) }
                     Spacer()
-                    Button("Reset") { store.config = PrepConfig() }
-                    if summary != nil { Button("View Result") { showing = true } }
-                    Button(summary == nil ? "Prepare Data" : "Continue to Train") { if summary == nil { store.prepare() } else { store.section = .train } }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                }.padding(14).background(.bar)
+                }.padding(.horizontal, 14).frame(height: 34).background(.bar)
+            }
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { store.resetConfig() } label: { Label("Reset", systemImage: "arrow.counterclockwise") }.help("Back to the recommended settings").disabled(store.busy != nil)
+                    Button { showing = true } label: { Label("View Result", systemImage: "eye") }.help("Look at the prepared data").disabled(summary == nil)
+                    if summary == nil { RunButton(title: "Prepare Data", icon: "wand.and.stars") { store.prepare() } }
+                    else { RunButton(title: "Train Models", icon: "arrow.right") { store.section = .train } }
+                }
             }
             .sheet(isPresented: $showing) { PreparedSheet() }
         } else { NeedsData() }
@@ -148,7 +167,7 @@ struct PrepareScreen: View {
 
     @ViewBuilder private func general(_ t: EidoCore.Table) -> some View {
         @Bindable var store = store
-        SwiftUI.Section("Columns and validation") {
+        SwiftUI.Section {
             MultiPicker(label: "Columns to ignore", options: inputs, selection: $store.config.ignored)
             if store.task != .clustering {
                 LabeledContent("Training share") { HStack { Slider(value: $store.config.trainShare, in: 0.5...0.95, step: 0.05).frame(width: 180); Text(store.config.trainShare.formatted(.percent)).monospacedDigit().frame(width: 44) } }
@@ -157,14 +176,17 @@ struct PrepareScreen: View {
                 if store.config.foldStrategy == .group {
                     Picker("Group column", selection: $store.config.groupColumn) { Text("Choose…").tag(String?.none); ForEach(inputs, id: \.self) { Text($0).tag(Optional($0)) } }
                 }
+                if store.config.foldStrategy != .group {
+                    Toggle("Repeat the folds on small files", isOn: Binding(get: { store.config.repeatBelow > 0 }, set: { store.config.repeatBelow = $0 ? 500 : 0 })).help("With at most 500 training rows, scores average 5 folds repeated 5 times. That is slower but much steadier.")
+                }
                 IntRow(label: "Folds", value: $store.config.folds, range: 2...20)
             }
             IntRow(label: "Random seed", value: $store.config.seed, range: 0...9999)
-        }
+        } header: { Label("Columns and validation", systemImage: "checkmark.shield") }
     }
     @ViewBuilder private func cleaning(_ t: EidoCore.Table) -> some View {
         @Bindable var store = store
-        SwiftUI.Section("Cleaning and scaling") {
+        SwiftUI.Section {
             EnumPicker(label: "Missing numbers", selection: $store.config.numericImputation)
             Toggle("Add a column that marks missing values", isOn: $store.config.missingIndicators)
             if t.columns.contains(where: { !$0.isNumeric }) {
@@ -178,12 +200,12 @@ struct PrepareScreen: View {
             EnumPicker(label: "Make distributions more even", selection: $store.config.transformation)
             if store.task == .regression { EnumPicker(label: "Transform the target", selection: $store.config.targetTransform) }
             if store.task == .classification { Toggle("Balance the classes (SMOTE)", isOn: $store.config.fixImbalance) }
-        }
+        } header: { Label("Cleaning and scaling", systemImage: "bubbles.and.sparkles") }
     }
     private func list(_ key: WritableKeyPath<PrepConfig, [String]>) -> Binding<Set<String>> { Binding(get: { Set(store.config[keyPath: key]) }, set: { store.config[keyPath: key] = $0.sorted() }) }
     @ViewBuilder private func features(_ t: EidoCore.Table) -> some View {
         @Bindable var store = store
-        SwiftUI.Section("New features") {
+        SwiftUI.Section {
             if store.task != .clustering {
                 Toggle("Multiply pairs of columns", isOn: $store.config.interactions)
                 Toggle("Divide pairs of columns", isOn: $store.config.ratios)
@@ -195,11 +217,11 @@ struct PrepareScreen: View {
             }
             MultiPicker(label: "Summarize related columns together", options: numeric, selection: list(\.groupFeatures))
             MultiPicker(label: "Split into bins", options: numeric, selection: list(\.binFeatures))
-        }
+        } header: { Label("New features", systemImage: "plus.square.on.square") }
     }
     @ViewBuilder private var selection: some View {
         @Bindable var store = store
-        SwiftUI.Section("Feature selection") {
+        SwiftUI.Section {
             if store.task != .clustering {
                 Toggle("Keep only the most useful features", isOn: $store.config.selectFeatures)
                 if store.config.selectFeatures { NumberRow(label: "Share of importance to keep", value: $store.config.selectShare) }
@@ -209,16 +231,16 @@ struct PrepareScreen: View {
             Toggle("Remove duplicate features (correlation of 1)", isOn: $store.config.removePerfectCollinear)
             EnumPicker(label: "Principal components", selection: $store.config.pca)
             if store.config.pca != .none { NumberRow(label: "Variance share, or a component count", value: $store.config.pcaComponents) }
-        }
+        } header: { Label("Feature selection", systemImage: "line.3.horizontal.decrease") }
     }
     @ViewBuilder private var unsupervised: some View {
         @Bindable var store = store
-        SwiftUI.Section("Clusters and outliers") {
+        SwiftUI.Section {
             Toggle("Add data clusters as features", isOn: $store.config.clusterFeature)
             if store.config.clusterFeature { IntRow(label: "Clustering iterations", value: $store.config.clusterIterations, range: 1...200) }
             Toggle("Remove outliers from training rows", isOn: $store.config.removeOutliers)
             if store.config.removeOutliers { NumberRow(label: "Share to remove", value: $store.config.outlierShare) }
-        }
+        } header: { Label("Clusters and outliers", systemImage: "circle.hexagongrid") }
     }
 }
 private struct PreparedSheet: View {
@@ -226,9 +248,9 @@ private struct PreparedSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Prepared training data").font(.title3.weight(.semibold))
+            Label("Prepared training data", systemImage: "wand.and.stars").font(.title3.weight(.semibold))
             if let t = table { DataGrid(table: t) }
-            HStack { if let t = table { Button("Export…") { store.export(t, name: "prepared") } }; Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+            HStack { if let t = table { Button("Export…", systemImage: "square.and.arrow.up") { store.export(t, name: "prepared") } }; Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
         }.padding(20).frame(width: 860)
     }
     private var table: EidoCore.Table? {

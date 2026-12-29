@@ -16,6 +16,8 @@ public struct PrepConfig: Codable, Sendable, Equatable {
     public var foldStrategy = FoldStrategy.kfold
     public var groupColumn: String? = nil
     public var folds = 10
+    /// Files with at most this many training rows are scored with 5 folds repeated 5 times. 0 turns it off.
+    public var repeatBelow = 0
     public var seed = 42
 
     public var numericImputation = NumericImputation.mean

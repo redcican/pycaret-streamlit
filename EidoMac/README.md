@@ -4,7 +4,7 @@ A native Mac version of the Streamlit and PyCaret app in this repository. The ma
 
 ## Run it
 
-You need macOS 14 or later, and Xcode or its command-line tools.
+You need macOS 14.4 or later, and Xcode or its command-line tools.
 
 ```shell
 cd EidoMac
@@ -22,12 +22,20 @@ swift test -c release -Xswiftc -enable-testing
 
 | Original page | Here | Added |
 |---|---|---|
-| Home, DataInfo | Data, Explore | Drag and drop, CSV delimiter and encoding detection |
+| Home, DataInfo | Data, Explore | Warnings about columns that leak the answer, drag and drop, CSV delimiter and encoding detection |
 | Preprocessing | Prepare | Preparation is refitted inside every fold, so validation scores are not inflated |
-| Training | Train | Best-blend search, Bayesian (TPE) tuning, early stopping of weak trials |
-| Model Analysis | Analyze | SHAP for every model including ensembles, calibration chart, table view of every chart |
+| Training | Train | Best-blend search that includes tuned models, Bayesian (TPE) tuning, early stopping of weak trials, a guess as the yardstick, and a mark on models too close to the best to call |
+| Model Analysis | Analyze | A trust summary, SHAP for every model including ensembles, calibration chart, table view of every chart |
 | Prediction and Save | Predict | Approximate prediction ranges, possible classes at a chosen confidence, reopening saved models |
 | Backward Analysis | Inverse Design | Direct search for inputs with limits and fixed values |
+
+## How scores are measured
+
+- Files with at most 500 training rows are scored with 5 folds repeated 5 times, unless you turn it off in Prepare or use group folds. One round of folds is too noisy to rank models on so few rows.
+- Every leaderboard includes a guess: the average, or how common each class is.
+- "Tied" means that the difference to the best model could be chance, by the corrected resampled t-test of Nadeau and Bengio at 5%. It does not prove that the models are equally good.
+- Tuned models and best blends are scored again on new folds, because the best of many tries is partly the luckiest.
+- The data checks look at each column alone. They are warnings to look into, not proof of a problem.
 
 ## Differences from PyCaret
 

@@ -213,7 +213,8 @@ final class EngineTests: XCTestCase {
             var o = TuneOptions(metric: m); o.search = s; o.iterations = 15
             var trials = [TrialRecord]()
             let (_, cv) = try e.tune("gbr", options: o) { trials.append($0) }
-            XCTAssertLessThanOrEqual(cv.mean["RMSE"]!, trials[0].score + 1e-9)
+            // Both sides on the new folds, where the winner is chosen.
+            XCTAssertLessThanOrEqual(cv.mean["RMSE"]!, try e.crossValidate(.single("gbr", [:]), fresh: true).mean["RMSE"]! + 1e-9)
             print("TUNE", s.rawValue, trials[0].score, "->", cv.mean["RMSE"]!)
         }
     }
@@ -408,6 +409,66 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(d.suggestions["a"]!.missing, d.suggestions.rowCount)
         q.bounds = ["n": 2.2...2.8]
         XCTAssertThrowsError(try InverseDesigner.optimize(m, reference: t, q))
+    }
+
+    // MARK: Trust
+
+    func testRepeatedFoldsAndBaseline() throws {
+        let e = try elongation { $0.repeatBelow = 500 }, r = Recipe.single("ridge", [:])
+        XCTAssertEqual(e.scheme.repeats, 5)
+        let cv = try e.crossValidate(r), b = try e.baseline()
+        XCTAssertEqual(cv.folds.count, 25); XCTAssertEqual(b.folds.count, 25); XCTAssertEqual(cv.repeats, 5)
+        XCTAssertEqual(cv.evaluated, Array(0..<e.trainRows.count))        // each row once, from the first repeat
+        XCTAssertEqual(b.mean["R2"]!, 0, accuracy: 0.15); XCTAssertLessThanOrEqual(b.mean["R2"]!, 0)
+        XCTAssertEqual(try e.crossValidate(r).mean, cv.mean)
+        XCTAssertNotEqual(try e.crossValidate(r, fresh: true).mean["R2"], cv.mean["R2"])
+        let c = try iris().baseline()
+        XCTAssertEqual(c.mean["Accuracy"]!, 1.0 / 3, accuracy: 0.05); XCTAssertEqual(c.mean["LogLoss"]!, log(3), accuracy: 0.05)
+    }
+    func testTies() throws {
+        let e = try Experiment(table: mixed(), target: "y", classification: false, config: PrepConfig()), m = Metric.regression[0]
+        let good = try e.crossValidate(.single("lr", [:])), same = try e.crossValidate(.single("ridge", [:])), bad = try e.baseline()
+        XCTAssertEqual(good.tied(with: good, on: m), true)
+        XCTAssertEqual(good.tied(with: bad, on: m), false)
+        XCTAssertNil(good.tied(with: try e.crossValidate(.single("ridge", [:]), folds: 5), on: m))
+        print("TIE lr/ridge", good.mean["R2"]!, same.mean["R2"]!, same.tied(with: good, on: m) as Any)
+        for (v, t) in [(9.0, 2.262), (24.0, 2.064)] { XCTAssertEqual(Stats.tCritical(v), t, accuracy: 0.01) }
+    }
+    func testGroupFoldsChangeWithTheSeed() {
+        let g = (0..<120).map { "g\($0 % 24)" }, y = [Double](repeating: 0, count: 120)
+        let a = Folds.make(y, .regression, count: 5, strategy: .group, groups: g, seed: 1), b = Folds.make(y, .regression, count: 5, strategy: .group, groups: g, seed: 2)
+        XCTAssertNotEqual(a, b); XCTAssertEqual(a, Folds.make(y, .regression, count: 5, strategy: .group, groups: g, seed: 1))
+        for f in [a, b] {
+            XCTAssertEqual(f.joined().sorted(), Array(0..<120))
+            for i in f.indices { XCTAssertTrue(Set(f[i].map { g[$0] }).isDisjoint(with: Folds.others(f, i).map { g[$0] })) }
+        }
+    }
+    func testDataChecks() throws {
+        func kinds(_ t: Table, _ target: String, _ c: Bool) -> [DataCheck] { DataChecks.run(t, profile: DataProfile(t), target: target, classification: c) }
+        let el = kinds(try Samples.table("Elongation_tiny_regression.csv"), "Elong", false)
+        XCTAssertTrue(el.contains { $0.kind == .rowNumber && $0.column == "PB" }, "\(el)")
+        // Sorted by class and easy to predict, but nothing is wrong with it.
+        let ir = kinds(try Samples.table("iris.csv"), "variety", true)
+        XCTAssertFalse(ir.contains { $0.kind == .rowOrder || $0.kind == .givesAnswer || $0.kind == .rowNumber }, "\(ir)")
+        var t = mixed()
+        XCTAssertFalse(kinds(t, "y", false).contains { $0.kind == .givesAnswer || $0.kind == .rowOrder || $0.kind == .hiddenMissing })
+        t.columns.insert(Column(name: "copy", values: .numeric(t["y"]!.numbers.map { 2 * $0 + 1 })), at: 0)
+        t.columns[2] = Column(name: "b", values: .numeric(t["b"]!.numbers.enumerated().map { $0.offset % 20 == 0 ? -999 : $0.element }))
+        let k = kinds(t, "y", false)
+        XCTAssertTrue(k.contains { $0.kind == .givesAnswer && $0.column == "copy" }, "\(k)")
+        XCTAssertTrue(k.contains { $0.kind == .hiddenMissing && $0.column == "b" }, "\(k)")
+    }
+    func testTrustReview() throws {
+        let e = try elongation { $0.ignored = ["PB"] }, r = Recipe.single("lr", [:]), cv = try e.crossValidate(r)
+        let p = Trust.review(try e.train(r, cv: cv), cv: cv, in: e, checks: [])
+        XCTAssertNotEqual(p.first?.level, .good, "Without the row number this sample cannot be predicted: \(p)")
+        let i = try iris(), c = try i.crossValidate(.single("lr", [:])), q = Trust.review(try i.train(.single("lr", [:]), cv: c), cv: c, in: i, checks: [])
+        XCTAssertEqual(q.first?.level, .good)
+    }
+    func testBlendTakesTunedModels() throws {
+        let e = try elongation(), m = Metric.regression[0]
+        let rows = try [Recipe.single("et", [:]), .single("et", ["max_depth": 5]), .single("ridge", ["alpha": 3])].enumerated().map { i, r in LeaderboardRow(id: "\(i)", name: "\(i)", recipe: r, result: try e.crossValidate(r, fresh: i > 0), failure: nil) }
+        XCTAssertNotNil(e.bestBlend(rows, metric: m))
     }
 
     // MARK: Speed
