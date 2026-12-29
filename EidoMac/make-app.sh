@@ -12,8 +12,8 @@ cp ../test/iris.csv ../test/Elongation_tiny_regression.csv "$APP/Contents/Resour
 ICONS="$(mktemp -d)/Eido.iconset"
 mkdir -p "$ICONS"
 for S in 16 32 128 256 512; do
-  sips -z $S $S ../images/EIDOlogo.png --out "$ICONS/icon_${S}x${S}.png" >/dev/null
-  sips -z $((S * 2)) $((S * 2)) ../images/EIDOlogo.png --out "$ICONS/icon_${S}x${S}@2x.png" >/dev/null
+  sips -z $S $S Assets/icon.png --out "$ICONS/icon_${S}x${S}.png" >/dev/null
+  sips -z $((S * 2)) $((S * 2)) Assets/icon.png --out "$ICONS/icon_${S}x${S}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/Eido.icns" || echo "Icon skipped"
 cat > "$APP/Contents/Info.plist" <<'P'
