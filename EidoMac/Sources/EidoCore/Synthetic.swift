@@ -38,7 +38,9 @@ public enum Synthesizer {
         guard t.rowCount >= 10 else { throw EidoError("Generating data needs at least 10 rows.") }
         let f = fields(t)
         guard !f.isEmpty else { throw EidoError("There are no usable columns.") }
-        return kind == .copula ? copula(t, f, count, o.seed) : try neural(t, f, kind, count, o)
+        let made = kind == .copula ? copula(t, f, count, o.seed) : try neural(t, f, kind, count, o)
+        // Columns without any value cannot be learned, but the new table keeps them so that its columns match.
+        return Table(columns: t.columns.map { made[$0.name] ?? Column(name: $0.name, values: .numeric([Double](repeating: .nan, count: count))) })
     }
 
     private static func copula(_ t: Table, _ f: [Field], _ count: Int, _ seed: Int) -> Table {
@@ -193,20 +195,28 @@ public enum InverseDesigner {
         let fs = m.fields, d = fs.count, size = min(200, max(40, 8 * d))
         var rng = SeededRandom(q.seed)
         let ref = t.select(rows: Diagnostics.sample(t.rowCount, 1500))
-        let bounds = fs.map { f in q.bounds[f.name] ?? (f.low...max(f.low, f.high)) }
+        let bounds = try fs.map { f -> ClosedRange<Double> in
+            let b = q.bounds[f.name] ?? (f.low...max(f.low, f.high))
+            if !f.isNumeric || !f.wholeNumbers || q.fixed[f.name] != nil { return b }
+            let lo = b.lowerBound.rounded(.up), hi = b.upperBound.rounded(.down)
+            guard lo <= hi else { throw EidoError("\(f.name) takes whole numbers, and there is none between \(b.lowerBound) and \(b.upperBound). Widen its limits.") }
+            return lo...hi
+        }
         // Genes: numbers in raw units, categories as an index into the options.
         func gene(_ f: InputField, _ s: String?) -> Double { f.isNumeric ? (s.flatMap(Double.init) ?? f.typical) : Double(s.flatMap { f.options.firstIndex(of: $0) } ?? 0) }
+        // A kept value may be missing in the starting row. It then stays missing: NaN for numbers, -1 for categories.
+        func kept(_ f: InputField, _ s: String) -> Double { f.isNumeric ? (Double(s) ?? .nan) : Double(f.options.firstIndex(of: s) ?? -1) }
         let known = Matrix(columns: fs.map { f in let c = ref[f.name]; return (0..<ref.rowCount).map { gene(f, c?.string($0)) } }, rows: ref.rowCount)
         let span = fs.indices.map { max(fs[$0].high - fs[$0].low, 1e-9) }
         func repair(_ x: inout [Double]) {
             for j in 0..<d {
-                if let v = q.fixed[fs[j].name] { x[j] = gene(fs[j], v); continue }
+                if let v = q.fixed[fs[j].name] { x[j] = kept(fs[j], v); continue }
                 if fs[j].isNumeric { x[j] = min(bounds[j].upperBound, max(bounds[j].lowerBound, x[j])); if fs[j].wholeNumbers { x[j] = x[j].rounded() } }
                 else { x[j] = min(Double(max(0, fs[j].options.count - 1)), max(0, x[j].rounded())) }
             }
         }
         func table(_ P: [[Double]]) -> Table {
-            Table(columns: fs.indices.map { j in Column(name: fs[j].name, values: fs[j].isNumeric ? .numeric(P.map { $0[j] }) : .text(P.map { fs[j].options.isEmpty ? nil : fs[j].options[Int($0[j])] })) })
+            Table(columns: fs.indices.map { j in Column(name: fs[j].name, values: fs[j].isNumeric ? .numeric(P.map { $0[j] }) : .text(P.map { fs[j].options.indices.contains(Int($0[j])) ? fs[j].options[Int($0[j])] : nil })) })
         }
         let yr = ref[m.target].map { $0.numbers.filter { !$0.isNaN } } ?? []
         let scale = max(Stats.std(yr), 1e-9)
@@ -215,7 +225,7 @@ public enum InverseDesigner {
             let far = parallelMap(P.count) { i -> Double in
                 (0..<known.rows).map { r in
                     var s = 0.0
-                    for j in 0..<d { let e = fs[j].isNumeric ? (P[i][j] - known[r, j]) / span[j] : (P[i][j] == known[r, j] ? 0 : 1); s += e * e }
+                    for j in 0..<d where !P[i][j].isNaN { let e = fs[j].isNumeric ? (P[i][j] - known[r, j]) / span[j] : (P[i][j] == known[r, j] ? 0 : 1); s += e * e }
                     return s
                 }.min().map { ($0 / Double(d)).squareRoot() } ?? 0
             }
@@ -249,7 +259,7 @@ public enum InverseDesigner {
         var pick = [Int]()
         for gap in [0.05, 0.02, 0.005, 0] {
             for i in S.indices.sorted(by: { S[$0].cost < S[$1].cost }) where pick.count < count && !pick.contains(i) {
-                let near = pick.contains { k in ((0..<d).reduce(0) { $0 + pow((P[i][$1] - P[k][$1]) / span[$1], 2) } / Double(d)).squareRoot() < gap }
+                let near = pick.contains { k in ((0..<d).reduce(0) { $0 + (P[i][$1].isNaN ? 0 : pow((P[i][$1] - P[k][$1]) / span[$1], 2)) } / Double(d)).squareRoot() < gap }
                 if !near { pick.append(i) }
             }
         }

@@ -15,7 +15,8 @@ struct PredictScreen: View {
                 form(fields)
                 batch
                 save
-            }.onChange(of: store.currentID) { values = [:]; single = nil }
+            }.onChange(of: store.currentID) { reset() }
+            .onChange(of: store.clusters?.created) { reset() }
             .onChange(of: store.demoTab) { if store.demoTab == 1 { predict(fields) } }
         } else {
             EmptyPrompt(title: "No model selected", text: "Train a model, or open one you saved earlier.", icon: "sparkles", action: "Open Model…") { store.openModel() }
@@ -32,10 +33,17 @@ struct PredictScreen: View {
     }
     private func standard(_ f: InputField) -> String { f.isNumeric ? Column.format(f.typical) : (f.options.first ?? "") }
     private func bind(_ f: InputField) -> Binding<String> { Binding(get: { values[f.name] ?? standard(f) }, set: { values[f.name] = $0; single = nil; singleCluster = nil }) }
+    private func reset() { values = [:]; single = nil; singleCluster = nil }
     func predict(_ fields: [InputField]) {
+        single = nil; singleCluster = nil
+        // An unreadable number must not turn into a missing value, because missing values are filled in silently.
+        for f in fields where f.isNumeric {
+            let s = (values[f.name] ?? standard(f)).trimmingCharacters(in: .whitespaces)
+            if !s.isEmpty && Double(s)?.isFinite != true { store.error = "“\(s)” is not a number for \(f.name). Use a point for decimals, such as 1.5, or leave it empty if the value is unknown."; return }
+        }
         let t = EidoCore.Table(columns: fields.map { f in
             let s = values[f.name] ?? standard(f)
-            return Column(name: f.name, values: f.isNumeric ? .numeric([Double(s) ?? .nan]) : .text([s.isEmpty ? nil : s]))
+            return Column(name: f.name, values: f.isNumeric ? .numeric([Double(s.trimmingCharacters(in: .whitespaces)) ?? .nan]) : .text([s.isEmpty ? nil : s]))
         })
         do {
             if store.task == .clustering { singleCluster = try store.clusters?.score(t).columns.last?.string(0) }
@@ -73,13 +81,13 @@ struct PredictScreen: View {
     private func pick() { if let u = store.chooseFile(Store.dataTypes) { score { try EidoCore.Table.load(u) } } }
     private func score(_ t: EidoCore.Table) { score { t } }
     private func score(_ load: @escaping () throws -> EidoCore.Table) {
-        let m = store.current?.model, c = store.clusters, clustering = store.task == .clustering, q = coverage
+        let m = store.current?.model, c = store.clusters, clustering = store.task == .clustering, q = coverage, id = store.currentID
         store.run("Predicting", { () -> EidoCore.Table in
             let t = try load()
             if clustering, let c { return try c.score(t) }
             guard let m else { throw EidoError("Select a model first.") }
             return try m.score(t, coverage: q)
-        }) { store.scored = $0 }
+        }) { if store.currentID == id && store.clusters?.created == c?.created { store.scored = $0 } }     // the model may have changed meanwhile
     }
     private var save: some View {
         Card("Save the model", note: "One file holds the data preparation and the model together.") {
@@ -174,7 +182,7 @@ private struct DesignBody: View {
         var q = DesignRequest(goal: goal == .reach ? .reach(wanted) : (goal == .maximize ? .maximize : .minimize))
         q.plausibility = realism
         for f in m.fields {
-            if fixed.contains(f.name) { if let v = e.features[f.name]?.string(row) { q.fixed[f.name] = v } }
+            if fixed.contains(f.name) { q.fixed[f.name] = e.features[f.name]?.string(row) ?? "" }
             else if f.isNumeric { let a = low[f.name] ?? f.low, b = high[f.name] ?? f.high; q.bounds[f.name] = min(a, b)...max(a, b) }
         }
         let t = reference
@@ -226,8 +234,8 @@ private struct DesignBody: View {
         }
     }
     private func create() {
-        let t = EidoCore.Table(columns: e.features.columns.filter { c in m.fields.contains { $0.name == c.name } }), k = kind, n = count, q = o
-        store.run("Generating \(n) rows", { try m.score(try Synthesizer.generate(t, k, count: n, options: q)) }) { store.generated = $0 }
+        let t = EidoCore.Table(columns: e.features.columns.filter { c in m.fields.contains { $0.name == c.name } }), k = kind, n = count, q = o, id = store.currentID
+        store.run("Generating \(n) rows", { try m.score(try Synthesizer.generate(t, k, count: n, options: q)) }) { if store.currentID == id { store.generated = $0 } }
     }
 }
 

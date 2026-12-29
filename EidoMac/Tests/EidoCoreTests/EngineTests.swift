@@ -322,6 +322,94 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(r.suggestions["b"]!.numbers.allSatisfy { (0...1).contains($0) })
     }
 
+    // MARK: Honest scores and safe inputs
+
+    func testSeparatorIsFoundOutsideQuotes() throws {
+        XCTAssertEqual(try Table.parse(Data("\"a;b;c\",value\n1,2\n".utf8)).names, ["a;b;c", "value"])
+        XCTAssertEqual(try Table.parse(Data("\"one\ntwo, three\";value\n1,5;2\n".utf8)).names, ["one\ntwo, three", "value"])
+    }
+    func testMetricEdgeCases() {
+        XCTAssertTrue(Metrics.auc([0, 1, 1], [0.1, .nan, 0.3]).isNaN)
+        XCTAssertEqual(Metrics.regression([2, 2], [2, 2])["R2"], 1)
+        XCTAssertEqual(Metrics.regression([2, 2], [2, 3])["R2"], 0)
+    }
+    func testUnlimitedDepthIsPartOfTheSearch() {
+        let d = Catalog.find("rf", .regression)!.space.first { $0.id == "max_depth" }!
+        XCTAssertEqual(d.toUnit(0), 1); XCTAssertEqual(d.fromUnit(1), 0)
+        XCTAssertEqual(d.fromUnit(0), 2); XCTAssertEqual(d.fromUnit(d.toUnit(9)), 9)
+    }
+    /// The judge is pure noise, so no cluster count may predict it.
+    func testClusterJudgeIsNotAnInput() throws {
+        var r = SeededRandom(8)
+        let t = Table(columns: ["a", "b", "judge"].map { n in Column(name: n, values: .numeric((0..<200).map { _ in r.normal() })) })
+        let s = try ClusterStudy(table: t, config: PrepConfig()), r2 = Metric.regression.first { $0.id == "R2" }!
+        _ = try s.tune("kmeans", range: 2...4, supervised: ("judge", false, "lr", r2), folds: 5) { _, v in XCTAssertLessThan(v, 0.3) }
+        XCTAssertFalse(try s.excluding("judge").prep.featureNames.contains("judge"))
+    }
+    /// Every group has its own random level. A model that sees a row's group in training can look good without learning anything.
+    func testGroupsStayWhole() throws {
+        var r = SeededRandom(4)
+        let level = (0..<40).map { _ in r.normal() }, mark = (0..<40).map { _ in r.normal() }, g = (0..<400).map { $0 / 10 }
+        let t = Table(columns: [Column(name: "batch", values: .text(g.map { "b\($0)" })), Column(name: "mark", values: .numeric(g.map { mark[$0] })),
+                                Column(name: "y", values: .numeric(g.map { level[$0] + 0.1 * r.normal() }))])
+        func r2(_ s: FoldStrategy, _ recipe: Recipe) throws -> Double {
+            var c = PrepConfig(); c.folds = 5; c.foldStrategy = s; c.groupColumn = s == .group ? "batch" : nil
+            let e = try Experiment(table: t, target: "y", classification: false, config: c)
+            if s == .group {
+                XCTAssertEqual(e.prep.featureNames, ["mark"])
+                for f in try e.folds(5) { XCTAssertTrue(Set(f.groups!).isDisjoint(with: f.rows.map { "b\(g[e.trainRows[$0]])" })) }
+            }
+            return try e.crossValidate(recipe).mean["R2"]!
+        }
+        let stack = Recipe.stack([.single("rf", [:]), .single("knn", [:])], meta: .single("ridge", [:]), passthrough: false)
+        XCTAssertGreaterThan(try r2(.kfold, .single("rf", [:])), 0.8)
+        XCTAssertLessThan(try r2(.group, .single("rf", [:])), 0.3)
+        XCTAssertLessThan(try r2(.group, stack), 0.3)
+    }
+    func testFoldsFitTheirOwnTargetTransform() throws {
+        let e = try elongation { $0.targetTransform = .yeoJohnson }, fs = try e.folds(5)
+        XCTAssertGreaterThan(Set(fs.map(\.scaler.lambda)).count, 1)
+        let cv = try e.crossValidate(.single("ridge", [:]))
+        let pooled = Metrics.score(e.yTrain, e.restore(cv.outOfFold), e.objective)["R2"]!
+        XCTAssertEqual(pooled, cv.mean["R2"]!, accuracy: 0.1)
+    }
+    func testPredictionRejectsBadInput() throws {
+        let t = mixed(), e = try Experiment(table: t, target: "y", classification: false, config: PrepConfig())
+        let r = Recipe.single("lr", [:]), m = try e.train(r, cv: try e.crossValidate(r)), row = t.select(rows: [1])
+        XCTAssertNoThrow(try m.predict(row, coverage: 0.9))
+        for q in [0, 1, .nan, .infinity] { XCTAssertThrowsError(try m.predict(row, coverage: q)) }
+        let bad = Table(columns: row.columns.map { $0.name == "b" ? Column(name: "b", values: .numeric([.infinity])) : $0 })
+        XCTAssertThrowsError(try m.predict(bad))
+    }
+    func testBatchedWorkMatchesDirectWork() throws {
+        var r = SeededRandom(6)
+        let X = Matrix(rows: 5000, cols: 3, data: (0..<15000).map { _ in r.normal() }), y = (0..<5000).map { X[$0, 0] }
+        let m = try Catalog.find("svm", .regression)!.train(X.selectRows(Array(0..<300)), Array(y[..<300]), .regression)
+        let all = m.predict(X), tail = m.predict(X.selectRows([4999, 2048, 2047]))
+        for (i, k) in [4999, 2048, 2047].enumerated() { XCTAssertEqual(all[k, 0], tail[i, 0], accuracy: 1e-9) }
+        let S = X.selectRows(Array(0..<400)), D = pairwiseSquared(S, S)
+        for (i, n) in Smote.nearest(S, 5).enumerated() { XCTAssertEqual(n, Array((0..<400).filter { $0 != i }.sorted { D[i, $0] < D[i, $1] }.prefix(5))) }
+    }
+    func testGeneratorKeepsEmptyColumns() throws {
+        var t = mixed().dropping(["y"])
+        t.columns.insert(Column(name: "empty", values: .numeric([Double](repeating: .nan, count: t.rowCount))), at: 1)
+        let s = try Synthesizer.generate(t, .copula, count: 50)
+        XCTAssertEqual(s.names, t.names); XCTAssertEqual(s["empty"]!.missing, 50)
+    }
+    func testDesignRespectsWholeNumbersAndGaps() throws {
+        var r = SeededRandom(2)
+        let n = (0..<200).map { _ in Double(r.int(10)) }, a = (0..<200).map { _ in r.normal() }
+        let t = Table(columns: [Column(name: "n", values: .numeric(n)), Column(name: "a", values: .numeric(a.enumerated().map { $0.offset == 0 ? .nan : $0.element })),
+                                Column(name: "y", values: .numeric((0..<200).map { n[$0] + a[$0] }))])
+        let m = try Experiment(table: t, target: "y", classification: false, config: PrepConfig()).train(.single("lr", [:]))
+        var q = DesignRequest(goal: .maximize); q.bounds = ["n": 2.2...4.8]; q.fixed = ["a": ""]; q.generations = 20
+        let d = try InverseDesigner.optimize(m, reference: t, q)
+        XCTAssertTrue(d.suggestions["n"]!.numbers.allSatisfy { $0 == 3 || $0 == 4 })
+        XCTAssertEqual(d.suggestions["a"]!.missing, d.suggestions.rowCount)
+        q.bounds = ["n": 2.2...2.8]
+        XCTAssertThrowsError(try InverseDesigner.optimize(m, reference: t, q))
+    }
+
     // MARK: Speed
 
     func testSpeedOnLargerData() throws {

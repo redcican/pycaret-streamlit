@@ -51,7 +51,8 @@ public struct KernelModel: Codable, Sendable {
     var gamma: Double
     var platt: [[Double]]       // per output [slope, offset]; empty when unused
     var link: Link
-    func raw(_ X: Matrix) -> Matrix {
+    func raw(_ X: Matrix) -> Matrix { inBatches(X, cols: intercept.count, part) }
+    private func part(_ X: Matrix) -> Matrix {
         var k = pairwiseSquared(X, support)
         for i in k.data.indices { k.data[i] = exp(-gamma * k.data[i]) }
         var r = k.times(dual)

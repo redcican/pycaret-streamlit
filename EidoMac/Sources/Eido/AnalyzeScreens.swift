@@ -90,7 +90,7 @@ private struct AnalyzeBody: View {
 }
 private struct PlotView: View {
     let e: Experiment, m: TrainedModel, plot: Plot
-    @State private var positive = 0
+    @State private var positive: Int?
     @State private var param = ""
     private var groups: [String] { e.objective.isClassification ? e.yTrain.map { e.classes[Int($0)] } : tertiles }
     private var tertiles: [String] {
@@ -125,7 +125,7 @@ private struct PlotView: View {
         }) { PointChart(points: $0, style: .scatter, x: plot == .residuals ? "Predicted \(e.target)" : "Actual \(e.target)", y: plot == .residuals ? "Actual minus predicted" : "Predicted \(e.target)", diagonal: plot == .actual ? "Perfect prediction" : nil, height: 400) }
     }
     @ViewBuilder private var perClass: some View {
-        let k = e.classes.count == 2 && positive == 0 ? 1 : positive
+        let k = positive ?? (e.classes.count == 2 ? 1 : 0)      // for two classes, start with the one that scores treat as positive
         Picker("Class", selection: Binding(get: { k }, set: { positive = $0 })) { ForEach(e.classes.indices, id: \.self) { Text(e.classes[$0]).tag($0) } }.fixedSize()
         if plot == .threshold { Computed(key: "thr\(k)", work: { Diagnostics.threshold(e.yTest, m.output(e.Xtest), positive: k) }) { PointChart(points: $0, x: "Probability needed", y: "Share", unit: true) } }
         else { Computed(key: "cal\(k)", work: { Diagnostics.calibration(e.yTest, m.output(e.Xtest), positive: k) }) { PointChart(points: $0, x: "Predicted probability", y: "Actual share", unit: true, diagonal: "Perfectly calibrated", height: 360) } }

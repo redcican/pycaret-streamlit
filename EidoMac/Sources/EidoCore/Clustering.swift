@@ -23,12 +23,14 @@ public struct ClusterModel: Codable, Sendable {
     public var clusterCount: Int { Set(labels.filter { $0 >= 0 }).count }
     public func assign(_ X: Matrix) -> [Int] {
         if references.rows == 0 { return [Int](repeating: -1, count: X.rows) }
-        let D = pairwiseSquared(X.standardized(mean, scale), references)
-        return (0..<X.rows).map { i in
-            let r = D.row(i), j = argmax(r.map { -$0 })
-            if let reach, r[j] > reach * reach { return -1 }
-            return referenceLabels[j]
-        }
+        return inBatches(X, cols: 1) { B in
+            let D = pairwiseSquared(B.standardized(mean, scale), references)
+            return Matrix(rows: B.rows, cols: 1, data: (0..<B.rows).map { i in
+                let r = D.row(i), j = argmax(r.map { -$0 })
+                if let reach, r[j] > reach * reach { return -1 }
+                return Double(referenceLabels[j])
+            })
+        }.data.map { Int($0) }
     }
 }
 
@@ -60,8 +62,11 @@ public enum Clusterers {
             let D = pairwiseSquared(S, S), minPts = max(4, min(10, S.cols + 1))
             let eps = kneeDistance(D, minPts)
             let l = id == "dbscan" ? dbscan(D, eps, minPts) : optics(D, eps * 2, minPts)
-            let core = l.indices.filter { l[$0] >= 0 }
-            return model(S.selectRows(core), core.map { l[$0] }, reach: id == "dbscan" ? eps : eps * 1.5)
+            // Only core points may pull new rows in. Border points would let noise next to them join.
+            let reach = id == "dbscan" ? eps : eps * 1.5, need = id == "dbscan" ? minPts : minPts + 1     // counts include the point itself
+            let core = parallelMap(l.count) { i in l[i] >= 0 && D.row(i).reduce(0) { $0 + ($1 <= reach * reach ? 1 : 0) } >= need }
+            let kept = l.indices.filter { core[$0] }
+            return model(S.selectRows(kept), kept.map { l[$0] }, reach: reach)
         default: throw EidoError("Unknown clustering method.")
         }
     }

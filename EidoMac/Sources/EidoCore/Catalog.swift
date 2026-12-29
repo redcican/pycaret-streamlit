@@ -9,19 +9,22 @@ public struct ParamSpec: Sendable, Identifiable, Hashable {
     public let range: ClosedRange<Double>
     public let isLog: Bool
     public let isInteger: Bool
-    init(_ id: String, _ label: String, _ lo: Double, _ hi: Double, log: Bool = false, int: Bool = false) {
-        self.id = id; self.label = label; range = lo...hi; isLog = log; isInteger = int
+    public let endsOpen: Bool       // the top of the range means "no limit", which models store as 0
+    init(_ id: String, _ label: String, _ lo: Double, _ hi: Double, log: Bool = false, int: Bool = false, endsOpen: Bool = false) {
+        self.id = id; self.label = label; range = lo...hi; isLog = log; isInteger = int; self.endsOpen = endsOpen
     }
     /// Maps a value to and from the unit interval, where every search runs.
-    func toUnit(_ v: Double) -> Double {
+    public func toUnit(_ v: Double) -> Double {
+        if endsOpen && v <= 0 { return 1 }
         let (a, b, x) = isLog ? (log(range.lowerBound), log(range.upperBound), log(max(v, 1e-300))) : (range.lowerBound, range.upperBound, v)
         return min(1, max(0, (x - a) / (b - a)))
     }
-    func fromUnit(_ u: Double) -> Double {
+    public func fromUnit(_ u: Double) -> Double {
         let u = min(1, max(0, u))
         let v = isLog ? exp(log(range.lowerBound) + u * (log(range.upperBound) - log(range.lowerBound)))
                       : range.lowerBound + u * (range.upperBound - range.lowerBound)
-        return isInteger ? v.rounded() : v
+        let r = isInteger ? v.rounded() : v
+        return endsOpen && r >= range.upperBound ? 0 : r
     }
 }
 
@@ -68,7 +71,7 @@ public enum Catalog {
     public static func algorithms(for obj: Objective) -> [Algorithm] { obj.isClassification ? classifiers : regressors }
     public static func find(_ id: String, _ obj: Objective) -> Algorithm? { algorithms(for: obj).first { $0.id == id } }
 
-    private static let depth = ParamSpec("max_depth", "Max depth", 2, 14, int: true)
+    private static let depth = ParamSpec("max_depth", "Max depth", 2, 15, int: true, endsOpen: true)
     private static let trees = ParamSpec("n_estimators", "Trees", 50, 500, int: true)
     private static let rate = ParamSpec("learning_rate", "Learning rate", 0.01, 0.4, log: true)
     private static let sub = ParamSpec("subsample", "Row sample", 0.5, 1)

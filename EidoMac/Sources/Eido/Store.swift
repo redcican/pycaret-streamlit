@@ -42,8 +42,9 @@ final class Store {
     var trials: [TrialRecord] = []
     var trialMetric = ""
     var models: [ModelEntry] = []
-    var currentID: UUID?
-    var clusters: TrainedClusters?
+    // Scored and generated rows belong to one model, so they go when it changes.
+    var currentID: UUID? { didSet { if currentID != oldValue { scored = nil; generated = nil } } }
+    var clusters: TrainedClusters? { didSet { if clusters?.created != oldValue?.created { scored = nil } } }
     var clusterTuning: [(k: Int, score: Double)] = []
     var generated: EidoCore.Table?
     var scored: EidoCore.Table?
@@ -182,7 +183,10 @@ final class Store {
         let add: (Int, Double) -> Void = { [weak self, mine = ticket + 2] k, v in
             DispatchQueue.main.async { MainActor.assumeIsolated { if let s = self, s.ticket == mine { s.clusterTuning.append((k, v)); s.progress = Double(s.clusterTuning.count) / Double(range.count) } } }
         }
-        run("Trying cluster counts", { try s.fit(id, k: try s.tune(id, range: range, supervised: supervised, folds: folds, onResult: add)) }) { [self] in clusters = $0 }
+        run("Trying cluster counts", { () -> (ClusterStudy, TrainedClusters) in
+            let b = try supervised.map { try s.excluding($0.target) } ?? s
+            return (b, try b.fit(id, k: try b.tune(id, range: range, supervised: supervised, folds: folds, onResult: add)))
+        }) { [self] r in study = r.0; clusters = r.1 }
     }
 
     // MARK: Saving
@@ -210,15 +214,26 @@ final class Store {
         guard let u = chooseFile([Self.modelType]) else { return }
         openModel(at: u)
     }
+    /// Models of another task need another setup, which clears the trained ones. Ask first.
+    private func mayReplaceWork(_ kind: TaskKind) -> Bool {
+        if !models.contains(where: { !$0.opened }) && clusters == nil { return true }
+        let a = NSAlert()
+        a.messageText = "Open a \(kind.rawValue.lowercased()) model?"
+        a.informativeText = "This switches the task from \(task.rawValue.lowercased()) and clears the models you trained here. Save the ones you want to keep first."
+        a.addButton(withTitle: "Cancel"); a.addButton(withTitle: "Open and Clear")
+        return a.runModal() == .alertSecondButtonReturn
+    }
     func openModel(at u: URL) {
         run("Opening model", { () -> (TrainedModel?, TrainedClusters?) in
             if let c = try? TrainedClusters.load(u) { return (nil, c) }
             return (try TrainedModel.load(u), nil)
         }) { [self] r in
+            let kind = r.1 != nil ? TaskKind.clustering : (r.0!.objective.isClassification ? .classification : .regression)
+            guard kind == task || mayReplaceWork(kind) else { return }
             if let c = r.1 { task = .clustering; study = nil; clusters = c; section = .predict }   // no study: its rows are not the ones clustered
             guard let m = r.0 else { return }
             let entry = ModelEntry(model: m, cv: nil, opened: true)
-            task = m.objective.isClassification ? .classification : .regression
+            task = kind
             models.insert(entry, at: 0); currentID = entry.id; section = .predict
         }
     }

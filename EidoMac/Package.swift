@@ -9,8 +9,7 @@ let package = Package(
         .executable(name: "Eido", targets: ["Eido"]),
     ],
     targets: [
-        // -Ounchecked: the numeric kernels are bounds-checked by tests in debug builds.
-        .target(name: "EidoCore", swiftSettings: [.unsafeFlags(["-Ounchecked"], .when(configuration: .release))]),
+        .target(name: "EidoCore"),
         .executableTarget(name: "Eido", dependencies: ["EidoCore"]),
         .testTarget(name: "EidoCoreTests", dependencies: ["EidoCore"]),
     ]

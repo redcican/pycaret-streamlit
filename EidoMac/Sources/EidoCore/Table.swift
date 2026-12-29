@@ -71,8 +71,12 @@ public struct Table: Sendable, Equatable {
             guard let s = String(bytes: bytes, encoding: .windowsCP1252) else { throw EidoError("This file is not text in a supported encoding.") }
             bytes = Array(s.utf8)
         }
-        let head = bytes.prefix { $0 != 10 }
-        let delim = delimiter ?? [UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "\t")].max { a, b in head.filter { $0 == a }.count < head.filter { $0 == b }.count }!
+        // Separators are counted in the header only, outside quotes. A quoted name may contain them, and line breaks too.
+        var seen = [UInt8: Int](), inside = false
+        for c in bytes {
+            if c == UInt8(ascii: "\"") { inside.toggle() } else if !inside { if c == 10 || c == 13 { break }; seen[c, default: 0] += 1 }
+        }
+        let delim = delimiter ?? [UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "\t")].max { seen[$0, default: 0] < seen[$1, default: 0] }!
         var rows = [[String]](), row = [String](), field = [UInt8](), quoted = false, i = 0
         let q = UInt8(ascii: "\"")
         func endField() { row.append(String(decoding: field, as: UTF8.self)); field.removeAll(keepingCapacity: true) }

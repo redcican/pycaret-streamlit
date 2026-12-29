@@ -117,9 +117,8 @@ private struct ParamRow: View {
         HStack {
             Text(spec.label).frame(width: 170, alignment: .leading)
             HStack {
-                Slider(value: Binding(get: { spec.isLog ? log(max(value, spec.range.lowerBound)) : value }, set: { let v = spec.isLog ? exp($0) : $0; value = spec.isInteger ? v.rounded() : v }),
-                       in: spec.isLog ? log(spec.range.lowerBound)...log(spec.range.upperBound) : spec.range).frame(width: 240)
-                Text(value == 0 && ["max_depth", "max_features"].contains(spec.id) ? "auto" : number(value)).monospacedDigit().frame(width: 70, alignment: .trailing)
+                Slider(value: Binding(get: { spec.toUnit(value) }, set: { value = spec.fromUnit($0) }), in: 0...1).frame(width: 240)
+                Text(value == 0 && spec.endsOpen ? "no limit" : (value == 0 && spec.id == "max_features" ? "auto" : number(value))).monospacedDigit().frame(width: 70, alignment: .trailing)
             }
         }
     }

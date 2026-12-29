@@ -26,11 +26,13 @@ swift test -c release -Xswiftc -enable-testing
 | Preprocessing | Prepare | Preparation is refitted inside every fold, so validation scores are not inflated |
 | Training | Train | Best-blend search, Bayesian (TPE) tuning, early stopping of weak trials |
 | Model Analysis | Analyze | SHAP for every model including ensembles, calibration chart, table view of every chart |
-| Prediction and Save | Predict | Prediction ranges, confidence sets for classes, reopening saved models |
+| Prediction and Save | Predict | Approximate prediction ranges, possible classes at a chosen confidence, reopening saved models |
 | Backward Analysis | Inverse Design | Direct search for inputs with limits and fixed values |
 
 ## Differences from PyCaret
 
+- With group folds, the group column is not used as an input, and stacking keeps groups whole as well.
+- Prediction ranges come from out-of-fold errors. They usually cover close to the chosen share of rows, but this is not guaranteed.
 - The boosting models follow the methods of XGBoost, LightGBM and CatBoost but are not those libraries. Scores will be close, not identical.
 - The Conditional GAN and Copula GAN use a Wasserstein critic with weight clipping. They are simpler than the SDV versions.
 - "Incremental" PCA gives the same result as linear PCA.

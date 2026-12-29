@@ -18,7 +18,8 @@ public indirect enum Recipe: Codable, Sendable, Equatable {
         }
     }
 
-    public func fit(_ X: Matrix, _ y: [Double], _ o: Objective, seed: Int) throws -> FittedModel {
+    /// `groups` names the group of each row, so that stacking keeps groups whole in its inner folds too.
+    public func fit(_ X: Matrix, _ y: [Double], _ o: Objective, groups: [String]? = nil, seed: Int) throws -> FittedModel {
         switch self {
         case .single(let id, let p):
             guard let a = Catalog.find(id, o) else { throw EidoError("\(id) is not available for this task.") }
@@ -28,29 +29,30 @@ public indirect enum Recipe: Codable, Sendable, Equatable {
                 var rng = SeededRandom(seed &+ k &* 997)
                 var idx = (0..<X.rows).map { _ in rng.int(X.rows) }
                 Recipe.coverClasses(&idx, y, o)
-                return Result { try base.fit(X.selectRows(idx), idx.map { y[$0] }, o, seed: seed &+ k) }
+                return Result { try base.fit(X.selectRows(idx), idx.map { y[$0] }, o, groups: groups.map { g in idx.map { g[$0] } }, seed: seed &+ k) }
             }
             return .blend(try fits.map { try $0.get() }, weights: [Double](repeating: 1 / Double(count), count: count))
-        case .boosting(let base, let count): return try Recipe.boost(base, count, X, y, o, seed)
+        case .boosting(let base, let count): return try Recipe.boost(base, count, X, y, o, groups, seed)
         case .blend(let rs, let w):
             guard !rs.isEmpty else { throw EidoError("Choose at least one model to blend.") }
             let s = w.reduce(0, +)
-            return .blend(try rs.map { try $0.fit(X, y, o, seed: seed) }, weights: w.map { $0 / s })
+            return .blend(try rs.map { try $0.fit(X, y, o, groups: groups, seed: seed) }, weights: w.map { $0 / s })
         case .stack(let rs, let meta, let pass):
             guard !rs.isEmpty else { throw EidoError("Choose at least one first-layer model.") }
-            let folds = Folds.make(y, o, count: min(5, X.rows), strategy: o.isClassification ? .stratified : .kfold, groups: nil, seed: seed)
+            let grouped = Set(groups ?? []).count > 1
+            let folds = Folds.make(y, o, count: min(5, X.rows), strategy: grouped ? .group : (o.isClassification ? .stratified : .kfold), groups: groups, seed: seed)
             var preds = [Matrix]()
             for r in rs {
                 let parts = parallelMap(folds.count) { f -> Result<Matrix, Error> in
                     let tr = Folds.others(folds, f)
-                    return Result { try r.fit(X.selectRows(tr), tr.map { y[$0] }, o, seed: seed).predict(X.selectRows(folds[f])) }
+                    return Result { try r.fit(X.selectRows(tr), tr.map { y[$0] }, o, groups: groups.map { g in tr.map { g[$0] } }, seed: seed).predict(X.selectRows(folds[f])) }
                 }
                 var m = Matrix(rows: X.rows, cols: o.outputs)
                 for (f, p) in parts.enumerated() { let v = try p.get(); for (q, i) in folds[f].enumerated() { for k in 0..<v.cols { m[i, k] = v[q, k] } } }
                 preds.append(m)
             }
             let metaModel = try meta.fit(FittedModel.stackFeatures(preds, X, pass), y, o, seed: seed)
-            return .stack(try rs.map { try $0.fit(X, y, o, seed: seed) }, meta: metaModel, passthrough: pass)
+            return .stack(try rs.map { try $0.fit(X, y, o, groups: groups, seed: seed) }, meta: metaModel, passthrough: pass)
         }
     }
     /// Resampling can lose a rare class entirely, which some learners cannot handle.
@@ -60,7 +62,7 @@ public indirect enum Recipe: Codable, Sendable, Equatable {
         if seen.count == K { return }
         for i in y.indices where !seen.contains(Int(y[i])) { idx.append(i); seen.insert(Int(y[i])) }
     }
-    private static func boost(_ base: Recipe, _ count: Int, _ X: Matrix, _ y: [Double], _ o: Objective, _ seed: Int) throws -> FittedModel {
+    private static func boost(_ base: Recipe, _ count: Int, _ X: Matrix, _ y: [Double], _ o: Objective, _ groups: [String]?, _ seed: Int) throws -> FittedModel {
         let n = X.rows
         var w = [Double](repeating: 1 / Double(n), count: n), models = [FittedModel](), weights = [Double](), rng = SeededRandom(seed)
         for k in 0..<count {
@@ -73,7 +75,7 @@ public indirect enum Recipe: Codable, Sendable, Equatable {
                 return lo
             }
             coverClasses(&idx, y, o)
-            let m = try base.fit(X.selectRows(idx), idx.map { y[$0] }, o, seed: seed &+ k), p = m.predict(X)
+            let m = try base.fit(X.selectRows(idx), idx.map { y[$0] }, o, groups: groups.map { g in idx.map { g[$0] } }, seed: seed &+ k), p = m.predict(X)
             if o.isClassification {
                 let wrong = Metrics.labels(p).enumerated().map { $0.element != Int(y[$0.offset]) }
                 let e = (0..<n).reduce(0) { $0 + (wrong[$1] ? w[$1] : 0) }
@@ -157,7 +159,8 @@ public struct TuneOptions: Sendable {
 }
 
 public final class Experiment: @unchecked Sendable {
-    struct Fold { let X: Matrix; let y: [Double]; let V: Matrix; let rows: [Int] }
+    /// `train` and `rows` are positions in trainRows. The target scaler is fitted on this fold's training rows only.
+    struct Fold { let X: Matrix; let y: [Double]; let groups: [String]?; let V: Matrix; let train: [Int]; let rows: [Int]; let prep: Preprocessor; let scaler: TargetScaler }
 
     public let target: String
     public let objective: Objective
@@ -170,6 +173,7 @@ public final class Experiment: @unchecked Sendable {
     public let scaler: TargetScaler
     public let Xtrain: Matrix           // what models are fitted on: outliers removed, classes balanced
     let zTrain: [Double]
+    let trainGroups: [String]?          // one per row of Xtrain, when groups are kept whole
     public let XtrainRaw: Matrix        // every training row, in trainRows order
     public let Xtest: Matrix
     private var foldCache: [Int: [Fold]] = [:]
@@ -224,17 +228,27 @@ public final class Experiment: @unchecked Sendable {
         let tr = trainRows, yt = tr.map { yy[$0] }
         scaler = try TargetScaler.fit(yt, o.isClassification ? .none : config.targetTransform)
         let fitted = try Experiment.prepare(features, tr, yy, o, config, scaler)
-        prep = fitted.0; Xtrain = fitted.1; zTrain = fitted.2
+        prep = fitted.0; Xtrain = fitted.1; zTrain = fitted.2; trainGroups = fitted.3
         XtrainRaw = try prep.transform(features.select(rows: tr))
         Xtest = try prep.transform(features.select(rows: testRows))
     }
 
-    private static func prepare(_ t: Table, _ rows: [Int], _ y: [Double], _ o: Objective, _ c: PrepConfig, _ s: TargetScaler) throws -> (Preprocessor, Matrix, [Double]) {
+    private static func prepare(_ t: Table, _ rows: [Int], _ y: [Double], _ o: Objective, _ c: PrepConfig, _ s: TargetScaler) throws -> (Preprocessor, Matrix, [Double], [String]?) {
         let yr = rows.map { y[$0] }
+        var c = c, groups: [String]?
+        if c.foldStrategy == .group, let g = c.groupColumn, let col = t[g] {
+            // New rows come from new groups, so the group's name must not be an input.
+            groups = rows.map { col.string($0) ?? "" }
+            c.ignored.insert(g)
+        }
         let (p, M, keep) = try Preprocessor.fit(t.select(rows: rows), y: yr, objective: o, config: c)
         var X = M, z = keep.map { s.forward(yr[$0]) }
-        if c.fixImbalance, case .classification(let K) = o { (X, z) = Smote.balance(X, z, classes: K, seed: c.seed) }
-        return (p, X, z)
+        groups = groups.map { g in keep.map { g[$0] } }
+        if c.fixImbalance, case .classification(let K) = o {
+            let b = Smote.balance(X, z, classes: K, seed: c.seed)
+            X = b.X; z = b.y; groups = groups.map { g in b.source.map { g[$0] } }
+        }
+        return (p, X, z, groups)
     }
 
     public var yTrain: [Double] { trainRows.map { y[$0] } }
@@ -252,18 +266,27 @@ public final class Experiment: @unchecked Sendable {
         }
         let split = Folds.make(yTrain, objective, count: count, strategy: config.foldStrategy, groups: groups, seed: config.seed)
         let made = parallelMap(split.count) { f -> Result<Fold, Error> in Result {
-            let tr = Folds.others(split, f).map { self.trainRows[$0] }
-            let (p, X, z) = try Experiment.prepare(self.features, tr, self.y, self.objective, self.config, self.scaler)
-            return Fold(X: X, y: z, V: try p.transform(self.features.select(rows: split[f].map { self.trainRows[$0] })), rows: split[f])
+            try self.fold(train: Folds.others(split, f), validate: split[f])
         } }
         let out = try made.map { try $0.get() }
         foldCache[count] = out
         return out
     }
 
-    func restore(_ m: Matrix) -> Matrix {
-        if scaler.kind == .none { return m }
-        return Matrix(rows: m.rows, cols: 1, data: m.data.map(scaler.inverse))
+    /// Fits the whole preparation on `train` and applies it to `validate`. Both are positions in trainRows.
+    func fold(train: [Int], validate: [Int], dropping: Set<String> = []) throws -> Fold {
+        let tr = train.map { trainRows[$0] }
+        var c = config
+        c.ignored.formUnion(dropping)
+        let s = try TargetScaler.fit(tr.map { y[$0] }, scaler.kind)
+        let (p, X, z, g) = try Experiment.prepare(features, tr, y, objective, c, s)
+        return Fold(X: X, y: z, groups: g, V: try p.transform(features.select(rows: validate.map { trainRows[$0] })), train: train, rows: validate, prep: p, scaler: s)
+    }
+
+    func restore(_ m: Matrix, _ s: TargetScaler? = nil) -> Matrix {
+        let s = s ?? scaler
+        if s.kind == .none { return m }
+        return Matrix(rows: m.rows, cols: 1, data: m.data.map(s.inverse))
     }
 
     private func run(_ r: Recipe, _ fs: [Fold]) throws -> [(Fold, Matrix, Scores)] {
@@ -272,9 +295,12 @@ public final class Experiment: @unchecked Sendable {
             if case .classification(let K) = self.objective, Set(f.y).count < K {
                 throw EidoError("A fold is missing a class. Use stratified folds or fewer folds.")
             }
-            let p = try r.fit(f.X, f.y, self.objective, seed: self.config.seed).predict(f.V)
+            var p = try r.fit(f.X, f.y, self.objective, groups: f.groups, seed: self.config.seed).predict(f.V)
             if p.data.contains(where: { !$0.isFinite }) { throw EidoError("The model did not converge.") }
-            return (f, p, Metrics.score(f.rows.map { self.yTrain[$0] }, self.restore(p), self.objective))
+            let real = self.restore(p, f.scaler), score = Metrics.score(f.rows.map { self.yTrain[$0] }, real, self.objective)
+            // Folds have their own target scalers, so out-of-fold predictions move to the experiment's space before they are combined.
+            if self.scaler.kind != .none { p = Matrix(rows: p.rows, cols: 1, data: real.data.map(self.scaler.forward)) }
+            return (f, p, score)
         } }
         return try parts.map { try $0.get() }
     }
@@ -294,7 +320,7 @@ public final class Experiment: @unchecked Sendable {
 
     /// Trains without cross validation and scores on the holdout rows instead.
     public func holdoutOnly(_ r: Recipe) throws -> CVResult {
-        let start = Date(), m = try r.fit(Xtrain, zTrain, objective, seed: config.seed)
+        let start = Date(), m = try r.fit(Xtrain, zTrain, objective, groups: trainGroups, seed: config.seed)
         let s = Metrics.score(yTest, restore(m.predict(Xtest)), objective)
         return CVResult(folds: [s], mean: s, std: s.mapValues { _ in 0 }, seconds: Date().timeIntervalSince(start), outOfFold: Matrix(rows: 0, cols: objective.outputs), evaluated: [])
     }
@@ -421,15 +447,15 @@ public final class Experiment: @unchecked Sendable {
 
     /// Fits on the training rows. Out-of-fold errors calibrate the prediction intervals.
     public func train(_ r: Recipe, cv: CVResult? = nil) throws -> TrainedModel {
-        let m = try r.fit(Xtrain, zTrain, objective, seed: config.seed)
+        let m = try r.fit(Xtrain, zTrain, objective, groups: trainGroups, seed: config.seed)
         let test = Metrics.score(yTest, restore(m.predict(Xtest)), objective)
         return package(r, m, prep, scaler, cv, test, finalized: false)
     }
     /// Refits preprocessing and model on every row, holdout included.
     public func finalize(_ t: TrainedModel) throws -> TrainedModel {
         let all = Array(0..<y.count), s = try TargetScaler.fit(y, scaler.kind)
-        let (p, X, z) = try Experiment.prepare(features, all, y, objective, config, s)
-        return package(t.recipe, try t.recipe.fit(X, z, objective, seed: config.seed), p, s, nil, t.testScores, finalized: true, from: t)
+        let (p, X, z, g) = try Experiment.prepare(features, all, y, objective, config, s)
+        return package(t.recipe, try t.recipe.fit(X, z, objective, groups: g, seed: config.seed), p, s, nil, t.testScores, finalized: true, from: t)
     }
     private func package(_ r: Recipe, _ m: FittedModel, _ p: Preprocessor, _ s: TargetScaler, _ cv: CVResult?, _ test: Scores, finalized: Bool, from: TrainedModel? = nil) -> TrainedModel {
         var conf = from?.nonconformity ?? []
@@ -491,7 +517,8 @@ public struct TrainedModel: Codable, Sendable {
         let m = model.predict(X)
         return scaler.kind == .none ? m : Matrix(rows: m.rows, cols: 1, data: m.data.map(scaler.inverse))
     }
-    /// Split-conformal threshold covering at least `coverage` of new rows drawn from the same source.
+    /// Size of the out-of-fold errors that covers `coverage` of rows. The errors come from the fold models and the range is used
+    /// around the refitted model, so coverage is usually close to the target but, unlike split conformal, it is not guaranteed.
     func threshold(_ coverage: Double) -> Double? {
         let n = nonconformity.count
         if n < 10 { return nil }
@@ -499,7 +526,9 @@ public struct TrainedModel: Codable, Sendable {
         return k > n ? nil : nonconformity[k - 1]
     }
     public func predict(_ t: Table, coverage: Double = 0.9) throws -> [Prediction] {
+        guard coverage > 0, coverage < 1 else { throw EidoError("Confidence must be between 0% and 100%.") }
         let P = output(try prep.transform(t)), q = threshold(coverage)
+        if let i = (0..<P.rows).first(where: { P.row($0).contains { !$0.isFinite } }) { throw EidoError("The model has no valid prediction for row \(i + 1). Check that row for extreme values.") }
         return (0..<P.rows).map { i in
             if !objective.isClassification {
                 let v = P[i, 0]
@@ -548,6 +577,12 @@ public final class ClusterStudy: @unchecked Sendable {
         prep = try Preprocessor.fit(table, y: nil, objective: .regression, config: c).0
         X = try prep.transform(table)
     }
+    /// The same rows without one column as an input. The column stays in the table, so it can still judge the clusters.
+    public func excluding(_ column: String) throws -> ClusterStudy {
+        if config.ignored.contains(column) { return self }
+        var c = config; c.ignored.insert(column)
+        return try ClusterStudy(table: table, config: c)
+    }
     public func fit(_ id: String, k: Int) throws -> TrainedClusters {
         let m = try Clusterers.fit(id, X, k: k, seed: config.seed)
         let used = Set(prep.numeric.map(\.name) + prep.text.map(\.name))
@@ -559,6 +594,10 @@ public final class ClusterStudy: @unchecked Sendable {
     /// Scores each cluster count. With a supervised target, by how well a model does with clusters as added features.
     public func tune(_ id: String, range: ClosedRange<Int>, supervised: (target: String, classification: Bool, estimator: String, metric: Metric)?, folds: Int,
                      onResult: (Int, Double) -> Void) throws -> Int {
+        // The judging column must not help to form the clusters or be an input of the model that predicts it.
+        if let s = supervised, !config.ignored.contains(s.target) {
+            return try excluding(s.target).tune(id, range: range, supervised: supervised, folds: folds, onResult: onResult)
+        }
         var best = (range.lowerBound, Double.nan)
         let metric = supervised?.metric ?? Metric(id: "Silhouette", higherIsBetter: true)
         for k in range {

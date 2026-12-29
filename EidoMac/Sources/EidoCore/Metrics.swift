@@ -27,7 +27,7 @@ public enum Metrics {
             ape += abs(d) / max(abs(y[i]), 2.220446049250313e-16)
             if y[i] <= -1 { logOK = false } else { let q = log1p(max(f[i], -1 + 1e-9)) - log1p(y[i]); sle += q * q }
         }
-        return ["R2": tot > 0 ? 1 - se / tot : 0, "MAE": ae / n, "MSE": se / n, "RMSE": (se / n).squareRoot(),
+        return ["R2": tot > 0 ? 1 - se / tot : (se == 0 ? 1 : 0), "MAE": ae / n, "MSE": se / n, "RMSE": (se / n).squareRoot(),
                 "RMSLE": logOK ? (sle / n).squareRoot() : .nan, "MAPE": ape / n]
     }
     public static func confusion(_ y: [Double], _ labels: [Int], classes: Int) -> [[Int]] {
@@ -68,6 +68,7 @@ public enum Metrics {
     }
     /// Rank-based AUC with tied scores averaged.
     public static func auc(_ y: [Double], _ s: [Double]) -> Double {
+        if s.contains(where: { $0.isNaN }) { return .nan }      // NaN never equals itself, so ranking would not end
         let o = s.indices.sorted { s[$0] < s[$1] }
         var pos = 0.0, rank = 0.0, i = 0
         while i < o.count {

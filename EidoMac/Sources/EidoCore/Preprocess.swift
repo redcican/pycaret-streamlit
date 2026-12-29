@@ -454,21 +454,40 @@ public struct Preprocessor: Codable, Sendable {
 
 /// Synthetic minority oversampling.
 enum Smote {
-    static func balance(_ X: Matrix, _ y: [Double], classes: Int, seed: Int) -> (Matrix, [Double]) {
+    /// `source` is the row each output row came from.
+    static func balance(_ X: Matrix, _ y: [Double], classes: Int, seed: Int) -> (X: Matrix, y: [Double], source: [Int]) {
         var rows = [[Int]](repeating: [], count: classes)
         for i in y.indices { rows[Int(y[i])].append(i) }
         let most = rows.map(\.count).max() ?? 0
         let mean = X.columnMeans, Z = X.standardized(mean, X.columnScales(means: mean))
-        var data = X.data, labels = y, rng = SeededRandom(seed)
+        var data = X.data, labels = y, source = Array(y.indices), rng = SeededRandom(seed)
         for c in 0..<classes where rows[c].count > 1 && rows[c].count < most {
-            let r = rows[c], S = Z.selectRows(r), D = pairwiseSquared(S, S), k = min(5, r.count - 1)
-            let near = (0..<r.count).map { i in Array(D.row(i).enumerated().filter { $0.offset != i }.sorted { $0.element < $1.element }.prefix(k).map(\.offset)) }
+            let r = rows[c], S = Z.selectRows(r), k = min(5, r.count - 1)
+            let near = nearest(S, k)
             for _ in 0..<(most - r.count) {
                 let i = rng.int(r.count), j = near[i][rng.int(k)], u = rng.uniform()
                 for q in 0..<X.cols { data.append(X[r[i], q] + u * (X[r[j], q] - X[r[i], q])) }
-                labels.append(Double(c))
+                labels.append(Double(c)); source.append(r[i])
             }
         }
-        return (Matrix(rows: labels.count, cols: X.cols, data: data), labels)
+        return (Matrix(rows: labels.count, cols: X.cols, data: data), labels, source)
+    }
+    /// The k closest other rows of each row, without holding every distance in memory.
+    static func nearest(_ S: Matrix, _ k: Int) -> [[Int]] {
+        parallelMap(S.rows) { i in
+            S.data.withUnsafeBufferPointer { sp in
+                guard let s = sp.baseAddress else { return Array((0..<S.rows).filter { $0 != i }.prefix(k)) }
+                var best = [(Double, Int)]()
+                for j in 0..<S.rows where j != i {
+                    let d = squaredDistance(s + i * S.cols, s + j * S.cols, S.cols)
+                    if best.count == k && d >= best[k - 1].0 { continue }
+                    var p = best.count
+                    while p > 0 && best[p - 1].0 > d { p -= 1 }
+                    best.insert((d, j), at: p)
+                    if best.count > k { best.removeLast() }
+                }
+                return best.map(\.1)
+            }
+        }
     }
 }

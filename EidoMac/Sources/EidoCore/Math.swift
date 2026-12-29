@@ -143,6 +143,15 @@ func pairwiseSquared(_ a: Matrix, _ b: Matrix) -> Matrix {
     return Matrix(rows: a.rows, cols: b.rows, data: Array(rows.joined()))
 }
 
+/// Runs `f` on blocks of rows and joins the results, so that work which compares every row with a reference set needs bounded memory.
+func inBatches(_ X: Matrix, cols: Int, size: Int = 2048, _ f: (Matrix) -> Matrix) -> Matrix {
+    if X.rows <= size { return f(X) }
+    var data = [Double]()
+    data.reserveCapacity(X.rows * cols)
+    for s in stride(from: 0, to: X.rows, by: size) { data += f(X.selectRows(Array(s..<min(X.rows, s + size)))).data }
+    return Matrix(rows: X.rows, cols: cols, data: data)
+}
+
 /// Ordered parallel map over all performance cores.
 func parallelMap<T>(_ n: Int, _ body: @escaping (Int) -> T) -> [T] {
     if n <= 1 { return (0..<max(0, n)).map(body) }
