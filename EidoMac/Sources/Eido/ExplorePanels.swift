@@ -122,7 +122,7 @@ private struct RelationRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Label(relation.name, systemImage: relation.isNumeric ? "number" : "textformat").lineLimit(1).frame(width: 170, alignment: .leading)
+                Label(relation.name, systemImage: relation.isNumeric ? "number" : "tag").lineLimit(1).frame(width: 170, alignment: .leading)
                 GeometryReader { g in
                     let w = g.size.width, half = signed ? w / 2 : w, size = max(length == 0 ? 0 : 2, half * CGFloat(min(1, abs(length))))
                     ZStack(alignment: .leading) {

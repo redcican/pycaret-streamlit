@@ -36,7 +36,7 @@ func number(_ v: Double?) -> String {
 }
 
 /// Four digits are enough to compare scores, and they fit a narrow column.
-func short(_ v: Double?, _ digits: Int = 4) -> String { guard let v, v.isFinite else { return "–" }; return String(format: v != 0 && abs(v) < 0.001 ? "%.1e" : "%.\(digits)g", v) }
+func short(_ v: Double?, _ digits: Int = 4) -> String { guard let v, v.isFinite else { return "–" }; return String(format: v != 0 && abs(v) < 0.001 ? "%.1e" : "%.\(abs(v) < 0.01 ? digits - 1 : digits)g", v) }
 /// Holds content to the space there is, so wide tables scroll instead of pushing the sidebar out of the window.
 struct Fit<Content: View>: View {
     @ViewBuilder var content: Content
@@ -193,7 +193,7 @@ private struct GridView: NSViewRepresentable {
                 if i >= 0 {
                     let name = grid.table.columns[i].name
                     c.title = name == grid.target ? "◎ \(name)" : name; c.headerToolTip = name
-                    if name == grid.wide { c.width = 190 }
+                    c.width = name == grid.wide ? 190 : min(190, max(96, ceil(c.headerCell.cellSize.width) + 12))
                 } else { c.title = "" }
                 t.addTableColumn(c)
             }

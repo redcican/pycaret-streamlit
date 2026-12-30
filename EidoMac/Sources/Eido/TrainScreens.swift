@@ -334,7 +334,7 @@ private struct TrainedPane: View {
     var body: some View {
         @Bindable var store = store
         VStack(spacing: 0) {
-            PaneHeader(title: "Trained Models", icon: "cube", note: store.models.isEmpty ? nil : "Scores on the test rows. The selected model is used next") {
+            PaneHeader(title: "Trained Models", icon: "cube", note: store.models.isEmpty ? nil : "Scored on test rows") {
                 if store.current != nil {
                     Button { store.section = .analyze } label: { Label("Analyze", systemImage: "chart.xyaxis.line") }.help("Check and explain the selected model")
                     Button { store.section = .predict } label: { Label("Predict", systemImage: "sparkles") }.help("Use the selected model on new rows")
@@ -351,13 +351,13 @@ private struct TrainedPane: View {
                     TableColumn("Model") { m in
                         HStack(spacing: 7) {
                             Image(systemName: store.currentID == m.id ? "checkmark.circle.fill" : m.model.recipe.icon(m.model.objective)).foregroundStyle(store.currentID == m.id ? Color.accentColor : .secondary).frame(width: 20)
-                            Text(m.model.name).lineLimit(1)
+                            Text(m.model.name).lineLimit(1).truncationMode(.middle).help(m.model.name)
                             if m.opened { Tag(text: "opened", icon: "folder") }
                             else if m.experiment !== store.experiment { Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary).help("Trained before you changed the settings in Prepare. Compare its test scores with care if you changed which rows are kept aside") }
                         }
                     }.width(min: 160, ideal: 270)
                     TableColumnForEach(Array(e.metrics.prefix(4))) { k in
-                        TableColumn(k.id) { (m: ModelEntry) in Text(short(m.model.testScores[k.id])).monospacedDigit().help(m.model.cvScores[k.id].map { "Cross validation: \(number($0))" } ?? "Not cross-validated") }.width(min: 84, ideal: 104)
+                        TableColumn(k.id) { (m: ModelEntry) in Text(short(m.model.testScores[k.id])).monospacedDigit().help(m.model.cvScores[k.id].map { "Cross validation: \(number($0))" } ?? "Not cross-validated") }.width(min: 66, ideal: 74)
                     }
                 }
                 .contextMenu(forSelectionType: UUID.self) { ids in

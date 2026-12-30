@@ -8,7 +8,7 @@ extension CorrelationMethod {
         case .spearman: return "list.number"
         case .kendall: return "arrow.up.arrow.down"
         case .distance: return "point.topleft.down.to.point.bottomright.curvepath"
-        case .association: return "textformat.123"
+        case .association: return "tag"
         }
     }
     var hint: String {

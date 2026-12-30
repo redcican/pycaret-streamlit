@@ -29,7 +29,7 @@ struct DataScreen: View {
                 HStack(spacing: 10) { ForEach(Store.TaskKind.allCases) { k in ChoiceTile(title: k.rawValue, text: k.hint, icon: k.icon, selected: store.task == k, disabled: !store.allows(k)) { store.choose(task: k) }.help(store.allows(k) ? k.hint : "\(store.target) holds text, and regression needs a number") } }.fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 18) {
                     if store.task != .clustering {
-                        Picker(selection: Binding(get: { store.target }, set: { n in DispatchQueue.main.async { store.choose(target: n) } })) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "textformat").tag(n) } } label: { Label("Predict", systemImage: "scope") }.fixedSize()
+                        Picker(selection: Binding(get: { store.target }, set: { n in DispatchQueue.main.async { store.choose(target: n) } })) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "tag").tag(n) } } label: { Label("Predict", systemImage: "scope") }.fixedSize()
                     }
                     if let p = store.profile {
                         fact("tablecells", "\(p.rows.formatted()) rows, \(p.columns.count) columns")
@@ -79,7 +79,7 @@ struct ExploreScreen: View {
                     SwiftUI.Section("Columns") {
                         ForEach(p.columns.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { c in
                             HStack {
-                                SideRow(title: c.name, icon: c.isNumeric ? "number" : "textformat", detail: c.notes.first ?? (c.missing > 0 ? "\(c.missing) missing" : "\(c.distinct) distinct"))
+                                SideRow(title: c.name, icon: c.isNumeric ? "number" : "tag", detail: c.notes.first ?? (c.missing > 0 ? "\(c.missing) missing" : "\(c.distinct) distinct"))
                                 Spacer(minLength: 4)
                                 ColumnBars(profile: c, axes: false).frame(width: 54, height: 24).allowsHitTesting(false)
                             }.tag(c.name)
@@ -121,7 +121,7 @@ struct ExploreScreen: View {
     private func detail(_ c: ColumnProfile) -> some View {
         Group {
             HStack(spacing: 10) {
-                Label(c.name, systemImage: c.isNumeric ? "number" : "textformat").font(.title2.weight(.semibold))
+                Label(c.name, systemImage: c.isNumeric ? "number" : "tag").font(.title2.weight(.semibold))
                 if c.name == store.target && store.task != .clustering { Tag(text: "to predict", icon: "scope", color: .accentColor) }
                 Spacer()
                 if c.name != store.target || store.task == .clustering {
@@ -246,7 +246,7 @@ struct PrepareScreen: View {
     private var categories: some View {
         @Bindable var store = store
         let c = store.config, d = Self.plain
-        return part("Categories", "textformat", changed: [c.categoricalImputation != d.categoricalImputation, c.unknownLevels != d.unknownLevels, c.combineRare, c.ignoreLowVariance]) {
+        return part("Categories", "tag", changed: [c.categoricalImputation != d.categoricalImputation, c.unknownLevels != d.unknownLevels, c.combineRare, c.ignoreLowVariance]) {
             EnumPicker(label: "Fill missing categories with", selection: $store.config.categoricalImputation)
             EnumPicker(label: "Treat unseen categories as", selection: $store.config.unknownLevels)
             Toggle("Combine rare categories", isOn: $store.config.combineRare)

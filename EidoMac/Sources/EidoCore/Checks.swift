@@ -127,6 +127,8 @@ public enum Trust {
         if cls {
             let a = mine["LogLoss"] ?? .nan, b = base["LogLoss"] ?? .nan, x = mine["Accuracy"] ?? .nan, y = base["Accuracy"] ?? .nan
             let detail = "It is right on \(Int((100 * x).rounded()))% of rows \(place). Always guessing the most common class is right on \(Int((100 * y).rounded()))%."
+                // With one very common class, being right says little. AUC shows whether the classes are told apart.
+                + (y >= 0.75 && mine["AUC"]?.isFinite == true ? " Its AUC is \(n(mine["AUC"]!)), where guessing gives 0.5 and perfect is 1." : "")
             out.append(x > y && a < b ? .init(level: .good, title: "Better than guessing", detail: detail) : .init(level: x > y ? .check : .bad, title: x > y ? "Right more often than guessing, but too sure of itself" : "No better than guessing", detail: detail))
         } else {
             let a = mine["MAE"] ?? .nan, b = base["MAE"] ?? .nan, ahead = (mine["R2"] ?? .nan) > (base["R2"] ?? .nan), gain = ahead ? 1 - a / max(b, 1e-300) : 0
