@@ -113,8 +113,9 @@ public enum Clusterers {
                 for i in 0..<n { near[i] = min(near[i], d[i]) }
             }
             var labels = [Int](repeating: -1, count: n), inertia = 0.0
-            for _ in 0..<iterations {
-                if Stop.requested { break }
+            for pass in 0..<iterations {
+                // The first pass always runs, because callers use the labels as positions.
+                if pass > 0 && Stop.requested { break }
                 var changed = false
                 inertia = 0
                 X.data.withUnsafeBufferPointer { xp in C.data.withUnsafeBufferPointer { cp in

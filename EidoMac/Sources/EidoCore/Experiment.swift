@@ -289,6 +289,8 @@ public final class Experiment: @unchecked Sendable {
             try self.fold(train: Folds.others(split, f), validate: split[f])
         } }
         let out = try made.map { try $0.get() }
+        // Steps such as binning leave early on Stop. Unfinished folds must not be kept for the next model.
+        try Stop.check()
         foldCache[key] = out
         return out
     }

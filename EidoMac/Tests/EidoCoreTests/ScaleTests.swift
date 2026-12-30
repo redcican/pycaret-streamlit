@@ -43,6 +43,32 @@ final class ScaleTests: XCTestCase {
         XCTAssertTrue(box.rows.isEmpty)
     }
 
+    /// Stop during the k-means start of a mixture left rows without a label, which crashed the app.
+    func testStoppedMixtureDoesNotCrash() async {
+        let (X, _) = data(500, 3)
+        let labels = await Task.detached { () -> [Int] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            XCTAssertTrue(Stop.requested)
+            XCTAssertTrue(Clusterers.kMeans(X, k: 3, seed: 1).labels.allSatisfy { (0..<3).contains($0) })
+            return Clusterers.mixture(X, k: 3, seed: 1)
+        }.value
+        XCTAssertEqual(labels.count, 500)
+    }
+
+    /// Folds are cached. Ones that were being prepared when Stop was pressed must not be used by the next model.
+    func testStoppedFoldsAreNotKept() async throws {
+        let (X, y) = data(3000, 3)
+        let t = Table(columns: (0..<3).map { Column(name: "x\($0)", values: .numeric(X.column($0))) } + [Column(name: "y", values: .numeric(y))])
+        var c = PrepConfig(); c.binFeatures = ["x0"]; c.clusterFeature = true
+        let e = try Experiment(table: t, target: "y", classification: false, config: c), fresh = try Experiment(table: t, target: "y", classification: false, config: c)
+        let r = await Task.detached { () -> Result<Int, Error> in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return Result { try e.folds(3).count }
+        }.result
+        if case .success(.failure(let error)) = r { XCTAssertTrue(error is CancellationError) } else { XCTFail("The folds were kept") }
+        XCTAssertEqual(try e.folds(3).map(\.X.data), try fresh.folds(3).map(\.X.data))
+    }
+
     /// Nodes with few rows take a shortcut. It has to pick the split that a full search picks.
     func testSmallNodesSplitLikeAFullSearch() {
         for classes in [0, 4] {
