@@ -59,12 +59,12 @@ The `PB` column in that sample is the row number divided by 1000. Without it, th
 | Method | What it finds | Rows used |
 |---|---|---|
 | Pearson | Straight-line relations | All |
-| Spearman | Steady rises or falls, by rank | 20,000 random rows at most |
+| Spearman | Steady rises or falls, by rank | 100,000 random rows at most |
 | Kendall | The same, more robust on small files (tau-b) | 10,000 random rows at most |
 | Distance | Any relation, also curved, without a direction | 500 random rows at most |
 | Mixed | Numbers and categories together: Pearson without its sign, correlation ratio and Cramér's V | All |
 
-Each pair uses the rows where both values are known. The map shows at most 100 columns, and Mixed leaves out text columns with more than 50 different values.
+Each pair uses the rows where both values are known. The map shows at most 100 columns and always keeps the one to predict, and Mixed leaves out text columns with more than 50 different values.
 
 ## Code layout
 

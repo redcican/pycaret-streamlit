@@ -46,7 +46,14 @@ public struct Algorithm: Sendable, Identifiable {
         self.scales = scales; self.rowLimit = rowLimit; self.fit = fit
     }
 
+    /// Throws a CancellationError when the task was cancelled, because the model is then unfinished.
     public func train(_ X: Matrix, _ y: [Double], _ obj: Objective, params: Params = [:], seed: Int = 42) throws -> FittedModel {
+        try Stop.check()
+        let m = try fitted(X, y, obj, params: params, seed: seed)
+        try Stop.check()
+        return m
+    }
+    private func fitted(_ X: Matrix, _ y: [Double], _ obj: Objective, params: Params, seed: Int) throws -> FittedModel {
         guard X.rows > 1, X.rows == y.count else { throw EidoError("Not enough rows to train \(name).") }
         guard X.cols > 0 else { throw EidoError("No features are left to train on.") }
         var X = X, y = y

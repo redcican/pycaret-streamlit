@@ -440,6 +440,14 @@ final class EngineTests: XCTestCase {
         }
     }
 
+    func testCorrelationKeepsTheTarget() {
+        var r = SeededRandom(6)
+        let t = Table(columns: (0..<120).map { j in Column(name: "c\(j)", values: .numeric((0..<50).map { _ in r.uniform() })) })
+        let c = CorrelationMap(t, .pearson, keeping: "c119")
+        XCTAssertEqual(c.names, (0..<99).map { "c\($0)" } + ["c119"]); XCTAssertEqual(c.leftOut, 20)
+        XCTAssertEqual(CorrelationMap(t, .pearson, keeping: "c5").names, (0..<100).map { "c\($0)" })
+    }
+
     // MARK: Trust
 
     func testRepeatedFoldsAndBaseline() throws {

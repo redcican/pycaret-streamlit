@@ -27,6 +27,7 @@ struct CorrelationPanel: View {
     enum Order: String, CaseIterable { case file = "File Order", similar = "Related Together", target = "By Target"
         var icon: String { switch self { case .file: return "tablecells"; case .similar: return "square.grid.3x3.topleft.filled"; case .target: return "scope" } }
     }
+    private var target: String? { store.task == .clustering ? nil : store.target }
     private struct Result { let map: CorrelationMap; let similar: [Int] }
     @Environment(Store.self) private var store
     @State private var method = CorrelationMethod.pearson
@@ -36,7 +37,7 @@ struct CorrelationPanel: View {
         if let t = store.table {
             VStack(spacing: 0) {
                 TabBar(items: CorrelationMethod.allCases.map { ($0, $0.rawValue, $0.icon) }, selection: $method)
-                Computed(key: "\(method.rawValue)|\(store.fileName ?? "")|\(t.rowCount)", work: { [method] () -> Result in let m = CorrelationMap(t, method); return Result(map: m, similar: m.similarOrder()) }) { r in
+                Computed(key: "\(method.rawValue)|\(store.fileName ?? "")|\(t.rowCount)|\(target ?? "")", work: { [method, target] () -> Result in let m = CorrelationMap(t, method, keeping: target); return Result(map: m, similar: m.similarOrder()) }) { r in
                     let m = r.map, o = arranged(r)
                     VStack(spacing: 0) {
                         PaneHeader(title: "Correlation", icon: "square.grid.3x3.fill", note: note(m, t)) {
@@ -52,7 +53,7 @@ struct CorrelationPanel: View {
                         if o.count < 2 { EmptyPrompt(title: "Nothing to compare", text: "\(m.method.rawValue) needs at least two numeric columns. Mixed also uses text columns.", icon: "square.grid.3x3").frame(maxHeight: .infinity) }
                         else if asTable { DataGrid(table: table(m, o), fills: true) }
                         else {
-                            CorrelationPlot(map: m, order: o, target: store.task == .clustering ? nil : store.target)
+                            CorrelationPlot(map: m, order: o, target: target)
                             Divider()
                             legend(m.method.signed)
                         }
@@ -71,7 +72,7 @@ struct CorrelationPanel: View {
     private func note(_ m: CorrelationMap, _ t: EidoCore.Table) -> String {
         var s = m.method.hint
         if m.rows < t.rowCount { s += ". From \(m.rows.formatted()) random rows" }
-        if m.leftOut > 0 { s += ". First \(m.names.count) columns" }
+        if m.leftOut > 0 { s += ". \(m.names.count) of \(m.names.count + m.leftOut) columns" }
         return s
     }
     private func table(_ m: CorrelationMap, _ o: [Int]) -> EidoCore.Table {
@@ -108,7 +109,7 @@ private struct CorrelationPlot: View {
             ScrollView([.horizontal, .vertical]) {
                 Canvas { c, _ in draw(c, cell, left, top, flat) }
                     .frame(width: size.width, height: size.height)
-                    .overlay(alignment: .topLeading) { if let h = hover { readout(h, size) } }
+                    .overlay(alignment: .topLeading) { GeometryReader { q in if let h = hover { readout(h, q.frame(in: .named("pane")).origin, g.size) } } }
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
                         guard case .active(let p) = phase, p.x >= left, p.y >= top else { hover = nil; return }
@@ -116,7 +117,7 @@ private struct CorrelationPlot: View {
                         hover = order.indices.contains(i) && order.indices.contains(j) ? Spot(row: i, col: j, at: p) : nil
                     }
                     .padding(.horizontal, 14).padding(.vertical, 12)
-            }.scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
+            }.scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical]).coordinateSpace(.named("pane"))
         }
         .accessibilityElement().accessibilityLabel("\(map.method.rawValue) correlation of \(order.count) columns. Show Table lists the numbers.")
     }
@@ -134,16 +135,17 @@ private struct CorrelationPlot: View {
             for j in order.indices {
                 let v = map.values[order[i], order[j]], box = CGRect(x: left + cell.width * CGFloat(j), y: y, width: cell.width - gap, height: cell.height - gap), path = Path(roundedRect: box, cornerRadius: min(4, cell.height / 6))
                 c.fill(path, with: .color(v.isNaN ? Color.primary.opacity(0.05) : Color.diverging(v)))
-                if shows { c.draw(Text(v.isNaN ? "–" : String(format: "%.2f", v)).font(font).foregroundStyle(Color.primary), at: CGPoint(x: box.midX, y: box.midY)) }
+                if shows { c.draw(Text(v.isNaN ? "–" : String(format: "%.2f", abs(v) < 0.005 ? 0 : v)).font(font).foregroundStyle(Color.primary), at: CGPoint(x: box.midX, y: box.midY)) }
                 if hover?.row == i && hover?.col == j { c.stroke(path, with: .color(.primary), lineWidth: 1.5) }
             }
         }
     }
-    private func readout(_ h: Spot, _ size: CGSize) -> some View {
+    /// Stays inside the visible part of the plot, also when it is scrolled.
+    private func readout(_ h: Spot, _ origin: CGPoint, _ pane: CGSize) -> some View {
         let a = order[h.row], b = order[h.col], v = map.values[a, b]
         let words = a == b ? "The same column" : (v.isNaN ? "Cannot be calculated" : strength(v))
         return Readout(title: "\(map.names[a]) and \(map.names[b])", lines: ["\(map.method.rawValue): \(v.isNaN ? "–" : String(format: "%.4f", v))", words]).lineLimit(1).frame(width: 230, alignment: .leading)
-            .offset(x: h.at.x + 250 > size.width ? max(0, h.at.x - 240) : h.at.x + 14, y: h.at.y + 80 > size.height ? max(0, h.at.y - 74) : h.at.y + 14).allowsHitTesting(false)
+            .offset(x: h.at.x + origin.x + 260 > pane.width ? h.at.x - 240 : h.at.x + 14, y: h.at.y + origin.y + 80 > pane.height ? h.at.y - 74 : h.at.y + 14).allowsHitTesting(false)
     }
     private func strength(_ v: Double) -> String {
         let a = abs(v), s = a < 0.1 ? "Hardly related" : (a < 0.3 ? "Weak" : (a < 0.6 ? "Moderate" : (a < 0.9 ? "Strong" : "Very strong")))

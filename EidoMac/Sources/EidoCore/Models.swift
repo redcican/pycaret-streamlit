@@ -71,22 +71,37 @@ public struct NeighborModel: Codable, Sendable {
     var distanceWeighted: Bool
     var objective: Objective
     func predict(_ Q: Matrix) -> Matrix {
-        let K = objective.outputs, n = X.rows, k = min(self.k, n)
-        let parts = parallelMap(Q.rows) { i -> [Double] in
-            var best = [(Double, Int)]()
-            X.data.withUnsafeBufferPointer { xp in Q.data.withUnsafeBufferPointer { qp in
-                guard X.cols > 0 else { return }
-                let q = qp.baseAddress! + i * Q.cols
-                for r in 0..<n {
-                    let d = squaredDistance(q, xp.baseAddress! + r * X.cols, X.cols)
-                    if best.count < k || d < best[best.count - 1].0 {
-                        var p = best.count
-                        while p > 0 && best[p - 1].0 > d { p -= 1 }
-                        best.insert((d, r), at: p)
-                        if best.count > k { best.removeLast() }
+        let K = objective.outputs, n = X.rows, k = min(self.k, n), p = X.cols, block = 64, chunk = 4096
+        guard p > 0, n > 0 else { return Matrix(rows: Q.rows, cols: K) }
+        let norms = (0..<n).map { i in (0..<p).reduce(0) { $0 + X[i, $1] * X[i, $1] } }
+        // |q - x|² = |q|² + |x|² - 2 q·x. Matrix products give all of these at once, and the few rows that come close are measured exactly.
+        let chunks = stride(from: 0, to: n, by: chunk).map { s in (s, X.selectRows(Array(s..<min(n, s + chunk))).transposed) }
+        let parts = parallelMap((Q.rows + block - 1) / block) { b -> [Double] in
+            if Stop.requested { return [Double](repeating: 0, count: (min(Q.rows, (b + 1) * block) - b * block) * K) }
+            let lo = b * block, hi = min(Q.rows, lo + block), B = Q.selectRows(Array(lo..<hi))
+            let size = (0..<B.rows).map { i in (0..<p).reduce(0) { $0 + B[i, $1] * B[i, $1] } }
+            var near = [[(Double, Int)]](repeating: [], count: B.rows)
+            for (start, T) in chunks {
+                let G = B.times(T)
+                G.data.withUnsafeBufferPointer { gp in X.data.withUnsafeBufferPointer { xp in B.data.withUnsafeBufferPointer { bp in norms.withUnsafeBufferPointer { np in
+                    for i in 0..<B.rows {
+                        let g = gp.baseAddress! + i * T.cols, q = bp.baseAddress! + i * p, qq = size[i]
+                        var bound = near[i].count < k ? Double.infinity : near[i][k - 1].0
+                        for c in 0..<T.cols {
+                            let r = start + c, total = qq + np[r]
+                            if total - 2 * g[c] > bound + 1e-9 * total { continue }     // more than the rounding error too far
+                            let d = squaredDistance(q, xp.baseAddress! + r * p, p)
+                            if near[i].count == k && d >= bound { continue }
+                            var at = near[i].count
+                            while at > 0 && near[i][at - 1].0 > d { at -= 1 }
+                            near[i].insert((d, r), at: at)
+                            if near[i].count > k { near[i].removeLast() }
+                            if near[i].count == k { bound = near[i][k - 1].0 }
+                        }
                     }
-                }
-            } }
+                } } } }
+            }
+            return near.flatMap { best -> [Double] in
             var out = [Double](repeating: 0, count: K), s = 0.0
             for (d, r) in best {
                 let w = distanceWeighted ? 1 / (d.squareRoot() + 1e-9) : 1
@@ -94,6 +109,7 @@ public struct NeighborModel: Codable, Sendable {
                 s += w
             }
             return out.map { s > 0 ? $0 / s : 0 }
+            }
         }
         return Matrix(rows: Q.rows, cols: K, data: Array(parts.joined()))
     }
@@ -214,9 +230,12 @@ public struct DenseNetwork: Codable, Sendable {
         for l in weights.indices {
             var z = acts[l].times(weights[l])
             let last = l == weights.count - 1, c = z.cols
-            for i in 0..<z.rows { for j in 0..<c {
-                let v = z.data[i * c + j] + biases[l][j]
-                z.data[i * c + j] = last || v > 0 ? v : leak * v
+            let rows = z.rows, leak = leak
+            z.data.withUnsafeMutableBufferPointer { zp in biases[l].withUnsafeBufferPointer { bp in
+                for i in 0..<rows {
+                    let r = zp.baseAddress! + i * c
+                    if last { for j in 0..<c { r[j] += bp[j] } } else { for j in 0..<c { let v = r[j] + bp[j]; r[j] = v > 0 ? v : leak * v } }
+                }
             } }
             acts.append(z)
         }
@@ -225,13 +244,15 @@ public struct DenseNetwork: Codable, Sendable {
     func predict(_ X: Matrix) -> Matrix { forward(X).last! }
 
     struct Gradients { var w: [Matrix]; var b: [[Double]]; var input: Matrix }
-    func backward(_ acts: [Matrix], _ outputGradient: Matrix) -> Gradients {
+    /// The gradient of the inputs is only worked out when it is asked for.
+    func backward(_ acts: [Matrix], _ outputGradient: Matrix, inputs: Bool = true) -> Gradients {
         var d = outputGradient, gw = weights, gb = biases
         for l in stride(from: weights.count - 1, through: 0, by: -1) {
             gw[l] = acts[l].transposed.times(d)
             var b = [Double](repeating: 0, count: d.cols)
             for i in 0..<d.rows { for j in 0..<d.cols { b[j] += d.data[i * d.cols + j] } }
             gb[l] = b
+            if l == 0 && !inputs { break }
             d = d.times(weights[l].transposed)
             if l > 0 { for i in d.data.indices where acts[l].data[i] <= 0 { d.data[i] *= leak } }
         }
@@ -241,12 +262,15 @@ public struct DenseNetwork: Codable, Sendable {
         step += 1
         let c1 = 1 - pow(beta1, Double(step)), c2 = 1 - pow(beta2, Double(step))
         func update(_ p: inout [Double], _ g: [Double], _ m: inout [Double], _ v: inout [Double], _ decay: Double) {
-            for i in p.indices {
-                let gi = g[i] + decay * p[i]
-                m[i] = beta1 * m[i] + (1 - beta1) * gi
-                v[i] = beta2 * v[i] + (1 - beta2) * gi * gi
-                p[i] -= rate * (m[i] / c1) / ((v[i] / c2).squareRoot() + 1e-8)
-            }
+            let n = p.count
+            p.withUnsafeMutableBufferPointer { p in g.withUnsafeBufferPointer { g in m.withUnsafeMutableBufferPointer { m in v.withUnsafeMutableBufferPointer { v in
+                for i in 0..<n {
+                    let gi = g[i] + decay * p[i]
+                    m[i] = beta1 * m[i] + (1 - beta1) * gi
+                    v[i] = beta2 * v[i] + (1 - beta2) * gi * gi
+                    p[i] -= rate * (m[i] / c1) / ((v[i] / c2).squareRoot() + 1e-8)
+                }
+            } } } }
         }
         for l in weights.indices {
             update(&weights[l].data, g.w[l].data, &mw[l], &vw[l], decay)

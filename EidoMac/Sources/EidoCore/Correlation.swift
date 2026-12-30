@@ -8,7 +8,7 @@ public enum CorrelationMethod: String, CaseIterable, Sendable {
     public var rowLimit: Int? {
         switch self {
         case .pearson, .association: return nil
-        case .spearman: return 20_000
+        case .spearman: return 100_000
         case .kendall: return 10_000
         case .distance: return 500
         }
@@ -24,7 +24,8 @@ public struct CorrelationMap: Sendable {
     public let leftOut: Int             // usable columns beyond the limit
     public static let columnLimit = 100, levelLimit = 50
 
-    public init(_ t: Table, _ method: CorrelationMethod) {
+    /// `keeping` names a column that stays when the file has too many, such as the one to predict.
+    public init(_ t: Table, _ method: CorrelationMethod, keeping: String? = nil) {
         self.method = method
         let idx = method.rowLimit.map { Diagnostics.sample(t.rowCount, $0) } ?? Array(0..<t.rowCount)
         rows = idx.count
@@ -34,7 +35,9 @@ public struct CorrelationMap: Sendable {
             if c.isNumeric { return c.missing < c.count }
             return method == .association && (2...CorrelationMap.levelLimit).contains(Set(c.strings.compactMap { $0 }).count)
         }
-        let cols = usable.prefix(CorrelationMap.columnLimit).map { whole ? $0 : $0.select(idx) }
+        var shown = Array(usable.prefix(CorrelationMap.columnLimit))
+        if let k = usable.dropFirst(shown.count).first(where: { $0.name == keeping }) { shown[shown.count - 1] = k }
+        let cols = shown.map { whole ? $0 : $0.select(idx) }
         names = cols.map(\.name); leftOut = usable.count - cols.count
         let p = cols.count
         var pairs = [(Int, Int)]()

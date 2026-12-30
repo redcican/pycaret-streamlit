@@ -18,7 +18,11 @@ struct Computed<Value, Content: View>: View {
         .task(id: key) {
             value = nil; failure = nil
             DemoMode.pending += 1; defer { DemoMode.pending -= 1 }
-            let job = Task.detached(priority: .userInitiated) { [work] in Result { try work() } }
+            let job = Task.detached(priority: .userInitiated) { [work] in
+                let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Calculating a chart")
+                defer { ProcessInfo.processInfo.endActivity(activity) }
+                return Result { try work() }
+            }
             let r = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
             if Task.isCancelled { return }
             switch r { case .success(let v): value = v; case .failure(let e): failure = e.localizedDescription }
@@ -101,7 +105,7 @@ private struct AnalyzeBody: View {
                 let p = plot ?? all[0]
                 HSplitView {
                     List(selection: Binding<Plot?>(get: { p }, set: { if let q = $0 { plot = q } })) { ForEach(all) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 270, maxHeight: .infinity)
-                    Screen { Card(p.rawValue, note: p.note) { PlotView(e: e, m: m.model, plot: p).id(p) } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                    Screen { Card(p.rawValue, note: p.note + ([.actual, .residuals, .cooks].contains(p) && e.yTrain.count > Diagnostics.shownRows ? " Large files show a random part of the rows." : "")) { PlotView(e: e, m: m.model, plot: p).id(p) } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 }
             default: Screen { ExplainPanel(e: e, m: m.model) }
             }
@@ -150,9 +154,7 @@ private struct PlotView: View {
     }
     private var fit: some View {
         Computed(key: "fit", work: { () -> [CurvePoint] in
-            let a = m.output(e.XtrainRaw).data, b = m.output(e.Xtest).data, y1 = e.yTrain, y2 = e.yTest, res = plot == .residuals
-            let tr = y1.indices.map { CurvePoint(id: $0, x: res ? a[$0] : y1[$0], y: res ? y1[$0] - a[$0] : a[$0], band: 0, series: "Training") }
-            return tr + y2.indices.map { CurvePoint(id: y1.count + $0, x: res ? b[$0] : y2[$0], y: res ? y2[$0] - b[$0] : b[$0], band: 0, series: "Holdout") }
+            Diagnostics.fitted(e, m, residuals: plot == .residuals)
         }) { PointChart(points: $0, style: .scatter, x: plot == .residuals ? "Predicted \(e.target)" : "Actual \(e.target)", y: plot == .residuals ? "Actual minus predicted" : "Predicted \(e.target)", diagonal: plot == .actual ? "Perfect prediction" : nil, height: 400) }
     }
     @ViewBuilder private var perClass: some View {
@@ -337,10 +339,9 @@ struct ClusterAnalyzeScreen: View {
     var body: some View {
         if let s = store.study {
             if let c = store.clusters {
-                let names = c.model.labels.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" }
                 HSplitView {
                     List(selection: Binding<View_?>(get: { kind }, set: { if let k = $0 { kind = k } })) { ForEach(View_.allCases, id: \.self) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 270, maxHeight: .infinity)
-                    Screen { Card(kind.rawValue, note: note) { chart(s, c, names).id("\(c.created)\(kind.rawValue)") } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                    Screen { Card(kind.rawValue, note: note) { chart(s, c).id("\(c.created)\(kind.rawValue)") } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .toolbar { ToolbarItem(placement: .primaryAction) { Button { store.section = .predict } label: { Label("Assign New Rows", systemImage: "sparkles").labelStyle(.titleAndIcon) }.help("Find the cluster of new rows") } }
                 .onChange(of: store.demoTab) { if (100..<106).contains(store.demoTab) { kind = View_.allCases[store.demoTab - 100] } }
@@ -351,39 +352,50 @@ struct ClusterAnalyzeScreen: View {
         switch kind {
         case .pca, .tsne: return "Rows that are alike appear close together."
         case .elbow: return "Look for the bend, after which more clusters add little."
-        case .silhouette: return "Values near 1 fit their cluster well. Values below 0 may belong elsewhere."
+        case .silhouette: return "Values near 1 fit their cluster well. Values below 0 may belong elsewhere." + ((store.clusters?.model.labels.count ?? 0) > 2000 ? " Measured on 2,000 random rows." : "")
         case .distance: return "Larger circles hold more rows."
         case .distribution: return "How each cluster is spread over one column."
         }
     }
-    @ViewBuilder private func chart(_ s: ClusterStudy, _ c: TrainedClusters, _ names: [String]) -> some View {
+    @ViewBuilder private func chart(_ s: ClusterStudy, _ c: TrainedClusters) -> some View {
+        let labels = c.model.labels
         switch kind {
-        case .pca: Computed(key: "p", work: { Diagnostics.pcaMap(s.X, names).sorted { $0.series < $1.series } }) { PointChart(points: $0, style: .scatter, x: "Component 1", y: "Component 2", height: 420) }
-        case .tsne: Computed(key: "t", work: { Diagnostics.tsneMap(s.X, names).sorted { $0.series < $1.series } }) { PointChart(points: $0, style: .scatter, x: "Dimension 1", y: "Dimension 2", height: 420) }
+        case .pca: Computed(key: "p", work: { Diagnostics.pcaMap(s.X, Self.names(labels)).sorted { $0.series < $1.series } }) { PointChart(points: $0, style: .scatter, x: "Component 1", y: "Component 2", height: 420) }
+        case .tsne: Computed(key: "t", work: { Diagnostics.tsneMap(s.X, Self.names(labels)).sorted { $0.series < $1.series } }) { PointChart(points: $0, style: .scatter, x: "Dimension 1", y: "Dimension 2", height: 420) }
         case .elbow: Computed(key: "e", work: { Diagnostics.elbow(s.X) }) { PointChart(points: $0, x: "Clusters", y: "Within-cluster distance") }
         case .distance: Computed(key: "d", work: { Diagnostics.distances(s.X, c.model.labels) }) { PointChart(points: $0, style: .scatter, x: "Component 1", y: "Component 2", sizes: true, height: 420) }
         case .silhouette: Computed(key: "s", work: { () -> [BarList.Item] in
-            let v = Clusterers.silhouettes(s.X, c.model.labels)
-            return Dictionary(grouping: v) { $0.cluster }.sorted { $0.key < $1.key }.map { .init(id: $0.key, name: "Cluster \($0.key + 1) (\($0.value.count) rows)", value: Stats.mean($0.value.map(\.value))) }
+            let v = Clusterers.silhouettes(s.X, labels), size = labels.reduce(into: [Int: Int]()) { $0[$1, default: 0] += 1 }
+            return Dictionary(grouping: v) { $0.cluster }.sorted { $0.key < $1.key }.map { .init(id: $0.key, name: "Cluster \($0.key + 1) (\(size[$0.key] ?? 0) rows)", value: Stats.mean($0.value.map(\.value))) }
         }) { BarList(items: $0, signed: true) }
         case .distribution:
             let cols = s.table.names, pick = cols.contains(column) ? column : cols[0]
             Picker("Column", selection: Binding(get: { pick }, set: { column = $0 })) { ForEach(cols, id: \.self) { Text($0).tag($0) } }.fixedSize()
-            distribution(s.table[pick]!, names)
+            Computed(key: "b" + pick, work: { Self.bins(s.table[pick]!, labels) }) { distribution(pick, $0) }
         }
     }
     private struct Bin: Identifiable { let id: String; let x: String; let group: String; let n: Int }
-    private func distribution(_ c: Column, _ names: [String]) -> some View {
-        let p = DataProfile(EidoCore.Table(columns: [c])).columns[0], groups = Array(Set(names)).sorted()
-        var counts = [String: Int]()
-        for i in names.indices {
-            let b: ColumnProfile.Bin?
-            if c.isNumeric { let v = c.numbers[i]; b = p.bins.last { v >= $0.low } } else { let v = c.string(i); b = p.bins.first { $0.label == v } }
-            if let b { counts["\(b.id)|\(names[i])", default: 0] += 1 }
+    private struct Bins { var shown: [String], labels: [String], bins: [Bin] }
+    nonisolated private static func names(_ labels: [Int]) -> [String] { labels.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" } }
+    /// Counting takes a moment with millions of rows, so it runs outside the window's own thread.
+    nonisolated private static func bins(_ c: Column, _ clusters: [Int]) -> Bins {
+        let p = DataProfile(EidoCore.Table(columns: [c])).columns[0]
+        var at = [String: Int](), counts = [Int: [Int]]()
+        for (i, b) in p.bins.enumerated() where at[b.label] == nil { at[b.label] = i }
+        for i in clusters.indices {
+            let b: Int?
+            if c.isNumeric { let v = c.numbers[i]; b = p.bins.lastIndex { v >= $0.low } } else { b = c.string(i).flatMap { at[$0] } }
+            if let b { counts[clusters[i], default: [Int](repeating: 0, count: p.bins.count)][b] += 1 }
         }
-        let shown = groups.count > 8 ? Array(groups.prefix(7)) + ["Other"] : groups
-        let bins = p.bins.flatMap { b in groups.compactMap { g in counts["\(b.id)|\(g)"].map { Bin(id: "\(b.id)|\(g)", x: b.label, group: shown.contains(g) ? g : "Other", n: $0) } } }
-        return Chart(bins) { BarMark(x: .value(c.name, $0.x), y: .value("Rows", $0.n)).foregroundStyle(by: .value("Cluster", $0.group)) }
-            .chartXScale(domain: p.bins.map(\.label)).chartForegroundStyleScale(domain: shown, range: Array(Color.series.prefix(shown.count))).frame(height: 320)
+        let groups = Set(clusters).map { ($0, names([$0])[0]) }.sorted { $0.1 < $1.1 }
+        let shown = groups.count > 8 ? groups.prefix(7).map(\.1) + ["Other"] : groups.map(\.1)
+        let bins = p.bins.enumerated().flatMap { q, b in groups.compactMap { g in
+            counts[g.0].flatMap { $0[q] > 0 ? Bin(id: "\(b.id)|\(g.1)", x: b.label, group: shown.contains(g.1) ? g.1 : "Other", n: $0[q]) : nil }
+        } }
+        return Bins(shown: shown, labels: p.bins.map(\.label), bins: bins)
+    }
+    private func distribution(_ column: String, _ d: Bins) -> some View {
+        Chart(d.bins) { BarMark(x: .value(column, $0.x), y: .value("Rows", $0.n)).foregroundStyle(by: .value("Cluster", $0.group)) }
+            .chartXScale(domain: d.labels).chartForegroundStyleScale(domain: d.shown, range: Array(Color.series.prefix(d.shown.count))).frame(height: 320)
     }
 }

@@ -187,6 +187,7 @@ public final class Experiment: @unchecked Sendable {
     public let features: Table          // rows with a known target
     public let y: [Double]
     public let trainRows: [Int], testRows: [Int]
+    public let yTrain: [Double], yTest: [Double]    // stored, because scoring reads them row by row
     public let prep: Preprocessor
     public let scaler: TargetScaler
     public let Xtrain: Matrix           // what models are fitted on: outliers removed, classes balanced
@@ -245,6 +246,7 @@ public final class Experiment: @unchecked Sendable {
             throw EidoError("A class has no training rows. Turn on the stratified split or remove very rare classes.")
         }
         let tr = trainRows, yt = tr.map { yy[$0] }
+        yTrain = yt; yTest = testRows.map { yy[$0] }
         scaler = try TargetScaler.fit(yt, o.isClassification ? .none : config.targetTransform)
         let fitted = try Experiment.prepare(features, tr, yy, o, config, scaler)
         prep = fitted.0; Xtrain = fitted.1; zTrain = fitted.2; trainGroups = fitted.3
@@ -270,8 +272,6 @@ public final class Experiment: @unchecked Sendable {
         return (p, X, z, groups)
     }
 
-    public var yTrain: [Double] { trainRows.map { y[$0] } }
-    public var yTest: [Double] { testRows.map { y[$0] } }
     public var metrics: [Metric] { Metric.all(for: objective) }
 
     /// Preprocessing is refitted inside every fold, so validation rows never leak into it. Folds are cached and shared by all models.
@@ -285,7 +285,7 @@ public final class Experiment: @unchecked Sendable {
             groups = trainRows.map { c.string($0) ?? "" }
         }
         let split = Folds.make(yTrain, objective, count: count, strategy: config.foldStrategy, groups: groups, seed: key.seed)
-        let made = parallelMap(split.count) { f -> Result<Fold, Error> in Result {
+        let made = parallelMap(split.count, lanes: lanes) { f -> Result<Fold, Error> in Result {
             try self.fold(train: Folds.others(split, f), validate: split[f])
         } }
         let out = try made.map { try $0.get() }
@@ -309,13 +309,22 @@ public final class Experiment: @unchecked Sendable {
         return Matrix(rows: m.rows, cols: 1, data: m.data.map(s.inverse))
     }
 
+    /// How many folds run side by side. One fold can need about 15 times the memory of its own rows, so large files take fewer at once.
+    /// The learners use every core by themselves, so little time is lost.
+    var lanes: Int {
+        let fold = Double(max(1, Xtrain.data.count) * 8) * 15
+        return max(1, min(16, Int(Double(ProcessInfo.processInfo.physicalMemory) * 0.4 / fold)))
+    }
+
     private func run(_ r: Recipe, _ fs: [Fold]) throws -> [(Fold, Matrix, Scores)] {
-        let parts = parallelMap(fs.count) { i -> Result<(Fold, Matrix, Scores), Error> in Result {
+        let parts = parallelMap(fs.count, lanes: lanes) { i -> Result<(Fold, Matrix, Scores), Error> in Result {
+            try Stop.check()
             let f = fs[i]
             if case .classification(let K) = self.objective, Set(f.y).count < K {
                 throw EidoError("A fold is missing a class. Use stratified folds or fewer folds.")
             }
             var p = try r.fit(f.X, f.y, self.objective, groups: f.groups, seed: self.config.seed).predict(f.V)
+            try Stop.check()
             if p.data.contains(where: { !$0.isFinite }) { throw EidoError("The model did not converge.") }
             let real = self.restore(p, f.scaler), score = Metrics.score(f.rows.map { self.yTrain[$0] }, real, self.objective)
             // Folds have their own target scalers, so out-of-fold predictions move to the experiment's space before they are combined.
@@ -378,7 +387,10 @@ public final class Experiment: @unchecked Sendable {
             do {
                 let result = crossValidation ? try crossValidate(r, folds: folds) : try holdoutOnly(r)
                 onRow(LeaderboardRow(id: a.id, name: a.name, recipe: r, result: result, failure: nil))
-            } catch { onRow(LeaderboardRow(id: a.id, name: a.name, recipe: r, result: nil, failure: error.localizedDescription)) }
+            } catch {
+                if Stop.requested || error is CancellationError { return }
+                onRow(LeaderboardRow(id: a.id, name: a.name, recipe: r, result: nil, failure: error.localizedDescription))
+            }
         }
     }
 
@@ -424,7 +436,7 @@ public final class Experiment: @unchecked Sendable {
                 history.append((u, sign * v))
                 if best == nil || t.metric.isBetter(v, than: best!.1.mean[key] ?? .nan) { best = (r, c) }
                 onTrial(TrialRecord(id: i + 1, params: p, score: v, std: c.std[key] ?? 0, pruned: false))
-            } catch { onTrial(TrialRecord(id: i + 1, params: p, score: .nan, std: 0, pruned: true)) }
+            } catch is CancellationError { break } catch { onTrial(TrialRecord(id: i + 1, params: p, score: .nan, std: 0, pruned: true)) }
         }
         // The best of many trials is partly the luckiest, so the score that is kept comes from new folds.
         let plain = Recipe.single(id, start)
@@ -477,6 +489,7 @@ public final class Experiment: @unchecked Sendable {
         var sum = Matrix(rows: y.count, cols: objective.outputs), counts = [Double](repeating: 0, count: c.count), n = 0.0
         var top = Double.nan, bestCounts = counts
         for _ in 0..<rounds {
+            if Stop.requested { return nil }
             let s = sum, m = n
             let trial = parallelMap(c.count) { i -> Double in
                 var p = s

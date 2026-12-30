@@ -23,21 +23,33 @@ public struct ClusterModel: Codable, Sendable {
     public var clusterCount: Int { Set(labels.filter { $0 >= 0 }).count }
     public func assign(_ X: Matrix) -> [Int] {
         if references.rows == 0 { return [Int](repeating: -1, count: X.rows) }
-        return inBatches(X, cols: 1) { B in
-            let D = pairwiseSquared(B.standardized(mean, scale), references)
-            return Matrix(rows: B.rows, cols: 1, data: (0..<B.rows).map { i in
-                let r = D.row(i), j = argmax(r.map { -$0 })
-                if let reach, r[j] > reach * reach { return -1 }
-                return Double(referenceLabels[j])
-            })
-        }.data.map { Int($0) }
+        let p = X.cols, block = 512, m = references.rows
+        return parallelMap((X.rows + block - 1) / block) { b -> [Int] in
+            if Stop.requested { return [Int](repeating: -1, count: min(X.rows, (b + 1) * block) - b * block) }
+            let B = X.selectRows(Array((b * block)..<min(X.rows, (b + 1) * block))).standardized(mean, scale)
+            return B.data.withUnsafeBufferPointer { bp in references.data.withUnsafeBufferPointer { rp in
+                (0..<B.rows).map { i in
+                    var at = 0, near = Double.infinity
+                    if p > 0 { for r in 0..<m { let d = squaredDistance(bp.baseAddress! + i * p, rp.baseAddress! + r * p, p); if d < near { near = d; at = r } } }
+                    if let reach, near > reach * reach { return -1 }
+                    return referenceLabels[at]
+                }
+            } }
+        }.flatMap { $0 }
     }
 }
 
 public enum Clusterers {
     static let rowLimit = 3000      // for methods that need all pairwise distances
 
+    /// Throws a CancellationError when the task was cancelled, because the clusters are then unfinished.
     public static func fit(_ id: String, _ X: Matrix, k: Int, seed: Int = 42) throws -> ClusterModel {
+        try Stop.check()
+        let m = try fitted(id, X, k: k, seed: seed)
+        try Stop.check()
+        return m
+    }
+    private static func fitted(_ id: String, _ X: Matrix, k: Int, seed: Int) throws -> ClusterModel {
         guard X.rows >= 3 else { throw EidoError("Clustering needs at least three rows.") }
         let k = min(max(1, k), X.rows - 1)
         let mean = X.columnMeans, scale = X.columnScales(means: mean), Z = X.standardized(mean, scale)
@@ -102,6 +114,7 @@ public enum Clusterers {
             }
             var labels = [Int](repeating: -1, count: n), inertia = 0.0
             for _ in 0..<iterations {
+                if Stop.requested { break }
                 var changed = false
                 inertia = 0
                 X.data.withUnsafeBufferPointer { xp in C.data.withUnsafeBufferPointer { cp in
@@ -131,6 +144,7 @@ public enum Clusterers {
         for i in 0..<n { R[i, l[i]] = 1 }
         var last = -Double.infinity
         for _ in 0..<100 {
+            if Stop.requested { break }
             let g = (0..<k).map { c -> (Double, [Double], [Double]) in
                 var w = 1e-9, m = [Double](repeating: 0, count: p), v = m
                 for i in 0..<n { w += R[i, c]; for j in 0..<p { m[j] += R[i, c] * X[i, j] } }
@@ -200,6 +214,7 @@ public enum Clusterers {
         for i in 0..<n { S[i, i] = pref - 1e-9 * Double(i) }
         var R = Matrix(rows: n, cols: n), A = R, stable = 0, last = [Int]()
         for _ in 0..<300 {
+            if Stop.requested { break }
             for i in 0..<n {
                 var m1 = -Double.infinity, m2 = m1, at = -1
                 for j in 0..<n { let v = A[i, j] + S[i, j]; if v > m1 { m2 = m1; m1 = v; at = j } else if v > m2 { m2 = v } }
@@ -230,6 +245,7 @@ public enum Clusterers {
         let modes = parallelMap(list.count) { s -> ([Double], Int) in
             var m = X.row(list[s]), c = 0
             for _ in 0..<100 {
+                if Stop.requested { break }
                 var a = [Double](repeating: 0, count: p); c = 0
                 for i in 0..<n {
                     var d = 0.0
@@ -274,7 +290,7 @@ public enum Clusterers {
         let n = D.rows
         let core = (0..<n).map { D.row($0).sorted()[min(minPts, n - 1)].squareRoot() }
         var reach = [Double](repeating: .infinity, count: n), done = [Bool](repeating: false, count: n), order = [Int]()
-        for _ in 0..<n {
+        for _ in 0..<n where !Stop.requested {
             var i = -1
             for j in 0..<n where !done[j] && (i < 0 || reach[j] < reach[i]) { i = j }
             done[i] = true; order.append(i)
@@ -292,18 +308,22 @@ public enum Clusterers {
         let n = X.rows, p = X.cols
         var radius = 0.5 * Double(max(1, p)).squareRoot() * 0.5
         while true {
-            var sums = [[Double]](), counts = [Double](), at = [Int]()
+            var sums = [Double](), centers = [Double](), counts = [Double](), at = [Int]()
+            at.reserveCapacity(n)
             for i in 0..<n {
+                if i & 1023 == 0 && Stop.requested { return [Int](repeating: 0, count: n) }
                 var b = -1, bd = Double.infinity
-                for c in sums.indices { var d = 0.0; for j in 0..<p { let e = sums[c][j] / counts[c] - X[i, j]; d += e * e }; if d < bd { bd = d; b = c } }
-                if b < 0 || bd > radius * radius { b = sums.count; sums.append([Double](repeating: 0, count: p)); counts.append(0) }
-                for j in 0..<p { sums[b][j] += X[i, j] }
+                X.data.withUnsafeBufferPointer { xp in centers.withUnsafeBufferPointer { cp in
+                    for c in counts.indices where p > 0 { let d = squaredDistance(cp.baseAddress! + c * p, xp.baseAddress! + i * p, p); if d < bd { bd = d; b = c } }
+                } }
+                if b < 0 || bd > radius * radius { b = counts.count; sums += [Double](repeating: 0, count: p); centers += [Double](repeating: 0, count: p); counts.append(0) }
                 counts[b] += 1; at.append(b)
-                if sums.count > 1500 { break }
+                for j in 0..<p { sums[b * p + j] += X[i, j]; centers[b * p + j] = sums[b * p + j] / counts[b] }
+                if counts.count > 1500 { break }
             }
-            if sums.count > 1500 { radius *= 1.5; continue }
-            if sums.count <= k { if radius < 1e-6 { return compact(at) }; radius *= 0.5; continue }
-            let C = Matrix(rows: sums.count, cols: p, data: sums.indices.flatMap { c in sums[c].map { $0 / counts[c] } })
+            if counts.count > 1500 { radius *= 1.5; continue }
+            if counts.count <= k { if radius < 1e-6 { return compact(at) }; radius *= 0.5; continue }
+            let C = Matrix(rows: counts.count, cols: p, data: centers)
             let l = ward(C, k: k)
             return compact(at.map { l[$0] })
         }
@@ -312,30 +332,44 @@ public enum Clusterers {
     /// Continuous features are cut into quantile levels so that every column is categorical.
     static func kModes(_ X: Matrix, k: Int, seed: Int) -> [Int] {
         let n = X.rows, p = X.cols
-        let codes = (0..<p).map { j -> [Int] in
+        // Every column has at most ten levels, stored row by row.
+        let levels = 10, byColumn = parallelMap(p) { j -> [UInt8] in
             let c = X.column(j), u = Set(c)
-            if u.count <= 10 { let o = u.sorted(); return c.map { v in o.firstIndex(of: v)! } }
+            if u.count <= levels { let o = u.sorted(); return c.map { v in UInt8(o.firstIndex(of: v)!) } }
             let s = c.sorted(), cuts = (1..<6).map { Stats.quantile(sorted: s, Double($0) / 6) }
-            return c.map { v in cuts.filter { v > $0 }.count }
+            return c.map { v in UInt8(cuts.reduce(0) { $0 + (v > $1 ? 1 : 0) }) }
         }
-        func distance(_ i: Int, _ m: [Int]) -> Int { (0..<p).reduce(0) { $0 + (codes[$1][i] == m[$1] ? 0 : 1) } }
-        let runs = parallelMap(6) { r -> ([Int], Int) in
+        var codes = [UInt8](repeating: 0, count: n * p)
+        for j in 0..<p { for i in 0..<n { codes[i * p + j] = byColumn[j][i] } }
+        let runs = parallelMap(6) { [codes] r -> ([Int], Int) in
             var rng = SeededRandom(seed &+ r)
-            var modes = Array(0..<n).shuffled(using: &rng).prefix(k).map { i in (0..<p).map { codes[$0][i] } }
+            var modes = Array(0..<n).shuffled(using: &rng).prefix(k).flatMap { i in codes[(i * p)..<((i + 1) * p)] }
             var l = [Int](repeating: -1, count: n), cost = 0
             for _ in 0..<100 {
+                if Stop.requested { break }
                 cost = 0
-                let next = (0..<n).map { i -> Int in
-                    let d = modes.map { distance(i, $0) }, b = d.indices.min { d[$0] < d[$1] }!
-                    cost += d[b]; return b
-                }
-                if next == l { break }
-                l = next
-                for c in 0..<k {
-                    let rows = l.indices.filter { l[$0] == c }
-                    if rows.isEmpty { continue }
-                    modes[c] = (0..<p).map { j in Dictionary(grouping: rows) { codes[j][$0] }.max { ($0.value.count, -$0.key) < ($1.value.count, -$1.key) }!.key }
-                }
+                var changed = false, counts = [Int](repeating: 0, count: k * p * levels), size = [Int](repeating: 0, count: k)
+                codes.withUnsafeBufferPointer { cp in modes.withUnsafeBufferPointer { mp in counts.withUnsafeMutableBufferPointer { np in
+                    for i in 0..<n {
+                        let x = cp.baseAddress! + i * p
+                        var b = 0, bd = Int.max
+                        for c in 0..<k {
+                            let m = mp.baseAddress! + c * p
+                            var d = 0
+                            for j in 0..<p { d += x[j] == m[j] ? 0 : 1 }
+                            if d < bd { bd = d; b = c }
+                        }
+                        cost += bd; size[b] += 1
+                        if l[i] != b { l[i] = b; changed = true }
+                        for j in 0..<p { np[(b * p + j) * levels + Int(x[j])] += 1 }
+                    }
+                } } }
+                if !changed { break }
+                // The most common level wins, and the lowest one on a tie.
+                for c in 0..<k where size[c] > 0 { for j in 0..<p {
+                    let at = (c * p + j) * levels
+                    modes[c * p + j] = UInt8((0..<levels).max { (counts[at + $0], -$0) < (counts[at + $1], -$1) }!)
+                } }
             }
             return (l, cost)
         }

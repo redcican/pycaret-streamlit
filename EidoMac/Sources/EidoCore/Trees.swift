@@ -134,6 +134,7 @@ struct TreeGrower {
     private func histogram(_ rows: ArraySlice<Int32>) -> [Double] {
         let s = outputs + 2
         var h = [Double](repeating: 0, count: binned.totalBins * s)
+        if outputs == 1 { fill(&h, rows); return h }
         h.withUnsafeMutableBufferPointer { hp in
             let base = hp.baseAddress!
             rows.withUnsafeBufferPointer { rp in
@@ -145,6 +146,29 @@ struct TreeGrower {
             }
         }
         return h
+    }
+
+    /// One output: gradients are lined up in row order once, so every column reads them in sequence.
+    private func fill(_ h: inout [Double], _ rows: ArraySlice<Int32>) {
+        let n = rows.count, N = binned.n
+        withUnsafeTemporaryAllocation(of: Double.self, capacity: 2 * n + 1) { gh in
+            let gh = gh.baseAddress!
+            h.withUnsafeMutableBufferPointer { hp in rows.withUnsafeBufferPointer { rp in binned.bins.withUnsafeBufferPointer { bp in
+                target.withUnsafeBufferPointer { tp in hessian.withUnsafeBufferPointer { wp in
+                    for i in 0..<n { let r = Int(rp[i]); (gh + 2 * i).initialize(to: tp[r]); (gh + 2 * i + 1).initialize(to: wp[r]) }
+                } }
+                let base = hp.baseAddress!, idx = rp.baseAddress!, bins = bp.baseAddress!
+                func column(_ j: Int) {
+                    let col = bins + j * N, out = base + binned.offsets[j] * 3
+                    for i in 0..<n {
+                        let q = out + Int(col[Int(idx[i])]) * 3
+                        q[0] += gh[2 * i]; q[1] += gh[2 * i + 1]; q[2] += 1
+                    }
+                }
+                if n == 0 { return }
+                if n * binned.p > 400_000 { DispatchQueue.concurrentPerform(iterations: binned.p, execute: column) } else { for j in 0..<binned.p { column(j) } }
+            } } }
+        }
     }
 
     private mutating func scan(_ j: Int, _ h: UnsafePointer<Double>, _ total: [Double], _ parent: Double, _ best: inout Split) {
@@ -186,9 +210,60 @@ struct TreeGrower {
         return a < b && b.isFinite && a.isFinite ? max(edge, a + (b - a) / 2) : edge
     }
 
+    /// Below this many rows most bins of a node are empty, and visiting only the bins in use is much faster.
+    private var sparseBelow: Int { binned.totalBins / max(1, 2 * binned.p) }
+
+    /// The same search as `accumulate` and `scan`, over the bins in use. `h` must be all zeros and is left that way.
+    private mutating func scanSparse(_ j: Int, _ rows: UnsafeBufferPointer<Int32>, _ h: UnsafeMutablePointer<Double>, _ used: UnsafeMutablePointer<Int>,
+                                     _ l: UnsafeMutablePointer<Double>, _ total: [Double], _ parent: Double, _ best: inout Split) {
+        let K = outputs, s = K + 2
+        accumulate(j, rows, into: h)
+        var m = 0
+        binned.bins.withUnsafeBufferPointer { bp in
+            let col = bp.baseAddress! + j * binned.n
+            for r in rows {
+                let b = Int(col[Int(r)]), q = h + b * s
+                if q[K + 1] < 0 { continue }            // a negative count marks a bin already listed
+                q[K + 1] = -q[K + 1]
+                var i = m
+                while i > 0 && used[i - 1] > b { used[i] = used[i - 1]; i -= 1 }
+                used[i] = b; m += 1
+            }
+        }
+        let minLeaf = Double(options.minSamplesLeaf)
+        if m > 1 {
+            let only = options.randomThresholds ? used[0] + rng.int(used[m - 1] - used[0]) : -1
+            for k in 0..<K { l[k] = 0 }
+            var hl = 0.0, cl = 0.0
+            for i in 0..<(m - 1) {
+                let b = used[i], q = h + b * s
+                for k in 0..<K { l[k] += q[k] }
+                hl += q[K]; cl -= q[K + 1]
+                if only >= 0 && used[i + 1] <= only { continue }        // the cut lies further right
+                let cr = total[K + 1] - cl, hr = total[K] - hl
+                if cl < minLeaf || hl < options.minChildWeight { if only >= 0 { break }; continue }
+                if cr < minLeaf || hr < options.minChildWeight { break }
+                var a = 0.0, c = 0.0
+                for k in 0..<K { let r = total[k] - l[k]; a += l[k] * l[k]; c += r * r }
+                let g = a / (hl + options.lambda + 1e-12) + c / (hr + options.lambda + 1e-12) - parent
+                if g > best.gain { best = Split(gain: g, feature: j, bin: only >= 0 ? only : b, next: only >= 0 ? only + 1 : used[i + 1]) }
+                if only >= 0 { break }
+            }
+        }
+        for i in 0..<m { let q = h + used[i] * s; for k in 0..<s { q[k] = 0 } }
+    }
+
     private mutating func bestSplit(_ rows: ArraySlice<Int32>, _ total: [Double], _ hist: [Double]?) -> Split {
         var best = Split()
         let parent = score(total, total[outputs]), s = outputs + 2
+        let sparse = rows.count < sparseBelow
+        if sparse && hist == nil && options.featureFraction >= 1 && !options.randomThresholds {
+            withUnsafeTemporaryAllocation(of: Double.self, capacity: 257 * s) { t in withUnsafeTemporaryAllocation(of: Int.self, capacity: 256) { u in
+                t.initialize(repeating: 0)
+                rows.withUnsafeBufferPointer { rp in for j in 0..<binned.p where !binned.edges[j].isEmpty { scanSparse(j, rp, t.baseAddress!, u.baseAddress!, t.baseAddress! + 256 * s, total, parent, &best) } }
+            } }
+            return best
+        }
         if let hist {
             hist.withUnsafeBufferPointer { hp in
                 for j in 0..<binned.p { scan(j, hp.baseAddress! + binned.offsets[j] * s, total, parent, &best) }
@@ -197,7 +272,7 @@ struct TreeGrower {
         }
         let want = max(1, Int((Double(binned.p) * options.featureFraction).rounded()))
         var order = Array(0..<binned.p), tried = 0
-        var scratch = [Double](repeating: 0, count: 256 * s)
+        var scratch = [Double](repeating: 0, count: 257 * s)
         for i in 0..<binned.p {
             if tried >= want && best.feature >= 0 { break }
             order.swapAt(i, i + rng.int(binned.p - i))
@@ -206,6 +281,12 @@ struct TreeGrower {
             tried += 1
             scratch.withUnsafeMutableBufferPointer { sp in
                 let b = sp.baseAddress!
+                if sparse {
+                    withUnsafeTemporaryAllocation(of: Int.self, capacity: 256) { u in
+                        rows.withUnsafeBufferPointer { scanSparse(j, $0, b, u.baseAddress!, b + 256 * s, total, parent, &best) }
+                    }
+                    return
+                }
                 for k in 0..<((binned.edges[j].count + 1) * s) { b[k] = 0 }
                 rows.withUnsafeBufferPointer { accumulate(j, $0, into: b) }
                 scan(j, b, total, parent, &best)
@@ -242,7 +323,7 @@ struct TreeGrower {
             if s.gain > options.minGain { open.append(Candidate(node: 0, start: 0, end: idx.count, depth: 0, hist: h, split: s)) }
         }
         var leaves = 1
-        while !open.isEmpty && leaves < options.maxLeaves {
+        while !open.isEmpty && leaves < options.maxLeaves && !Stop.requested {
             var pick = open.count - 1
             if options.maxLeaves != Int.max { for i in open.indices where open[i].split.gain > open[pick].split.gain { pick = i } }
             var c = open.remove(at: pick)
@@ -257,13 +338,14 @@ struct TreeGrower {
             leaves += 1
             let need = ranges.map { splittable($0.1 - $0.0, c.depth + 1) }
             var hists: [[Double]?] = [nil, nil]
-            if full && (need[0] || need[1]) {
+            let dense = (0..<2).contains { need[$0] && ranges[$0].1 - ranges[$0].0 >= sparseBelow }
+            if full && dense {
                 // Build the smaller child and subtract it from the parent.
                 let small = ranges[0].1 - ranges[0].0 <= ranges[1].1 - ranges[1].0 ? 0 : 1
                 let hs = histogram(idx[ranges[small].0..<ranges[small].1])
                 if need[1 - small], var big = c.hist {
                     c.hist = nil
-                    for i in big.indices { big[i] -= hs[i] }
+                    big.withUnsafeMutableBufferPointer { b in hs.withUnsafeBufferPointer { s in for i in b.indices { b[i] -= s[i] } } }
                     hists[1 - small] = big
                 }
                 hists[small] = hs
@@ -283,9 +365,9 @@ struct TreeGrower {
         var idx = input
         let t0 = totals(idx[...]), s = outputs + 2
         _ = tree.addNode(value: leafValue(t0), cover: t0[outputs + 1])
-        var level = [(node: 0, start: 0, end: idx.count, total: t0)]
-        for _ in 0..<min(options.maxDepth, 10) {
-            let hists = level.map { histogram(idx[$0.start..<$0.end]) }
+        var level = [(node: 0, start: 0, end: idx.count, total: t0)], hists = [histogram(idx[...])]
+        let deepest = min(options.maxDepth, 10)
+        for depth in 0..<deepest where !Stop.requested {
             var best = Split()
             for j in 0..<binned.p {
                 if options.featureFraction < 1 && rng.uniform() > options.featureFraction { continue }
@@ -294,6 +376,18 @@ struct TreeGrower {
                 var gains = [Double](repeating: 0, count: nb)
                 for (q, leaf) in level.enumerated() where leaf.end > leaf.start {
                     let parent = score(leaf.total, leaf.total[outputs])
+                    if outputs == 1 {
+                        let lambda = options.lambda + 1e-12, G = leaf.total[0], H = leaf.total[1], first = binned.offsets[j] * 3
+                        hists[q].withUnsafeBufferPointer { h in gains.withUnsafeMutableBufferPointer { out in
+                            var g = 0.0, w = 0.0
+                            for b in 0..<nb {
+                                g += h[first + b * 3]; w += h[first + b * 3 + 1]
+                                let r = G - g
+                                out[b] += g * g / (w + lambda) + r * r / (max(0, H - w) + lambda) - parent
+                            }
+                        } }
+                        continue
+                    }
                     var l = [Double](repeating: 0, count: outputs), r = l, hl = 0.0
                     for b in 0..<nb {
                         let o = (binned.offsets[j] + b) * s
@@ -305,8 +399,8 @@ struct TreeGrower {
                 for b in 0..<nb where gains[b] > best.gain { best = Split(gain: gains[b], feature: j, bin: b) }
             }
             if best.feature < 0 || best.gain <= options.minGain { break }
-            var next = level; next.removeAll()
-            for leaf in level {
+            var next = level, below = [[Double]](); next.removeAll()
+            for (q, leaf) in level.enumerated() {
                 let mid = partition(&idx, leaf.start, leaf.end, best)
                 let a = totals(idx[leaf.start..<mid]), b = totals(idx[mid..<leaf.end])
                 let l = tree.addNode(value: leafValue(a), cover: a[outputs + 1]), r = tree.addNode(value: leafValue(b), cover: b[outputs + 1])
@@ -315,8 +409,15 @@ struct TreeGrower {
                 tree.left[leaf.node] = Int32(l); tree.right[leaf.node] = Int32(r)
                 tree.gain[leaf.node] = best.gain / Double(level.count)
                 next.append((l, leaf.start, mid, a)); next.append((r, mid, leaf.end, b))
+                if depth + 1 < deepest {
+                    // Count the smaller side and subtract it from the parent.
+                    let left = mid - leaf.start <= leaf.end - mid, small = histogram(left ? idx[leaf.start..<mid] : idx[mid..<leaf.end])
+                    var big = hists[q]; hists[q] = []
+                    big.withUnsafeMutableBufferPointer { b in small.withUnsafeBufferPointer { s in for i in b.indices { b[i] -= s[i] } } }
+                    below += left ? [small, big] : [big, small]
+                }
             }
-            level = next
+            level = next; hists = below
         }
         return tree
     }
@@ -390,6 +491,7 @@ enum TreeLearners {
         let binned = BinnedMatrix(X)
         let (t, h) = targets(y, task, w)
         let trees = parallelMap(count) { k -> Tree in
+            if Stop.requested { return Tree() }
             var rng = SeededRandom(seed &+ k &* 7919)
             let rows = bootstrap ? (0..<X.rows).map { _ in Int32(rng.int(X.rows)) }.sorted() : (0..<X.rows).map { Int32($0) }
             var g = TreeGrower(binned: binned, target: t.data, hessian: h, outputs: t.cols, options: options, seed: seed &+ k &* 104729)
@@ -412,33 +514,46 @@ enum TreeLearners {
             for i in 0..<n { prior[Int(y[i])] += sw[i] / total }
             if c == 2 { link = .sigmoid; base = [log(prior[1] / prior[0])] } else { K = c; link = .softmax; base = prior.map { log($0) } }
         }
-        var F = Matrix(rows: n, cols: K)
-        for i in 0..<n { for k in 0..<K { F[i, k] = base[k] } }
+        // Scores and probabilities are stored class by class, so every class can update its own part at the same time.
+        let F = UnsafeMutablePointer<Double>.allocate(capacity: n * K), P = UnsafeMutablePointer<Double>.allocate(capacity: link == .softmax ? n * K : 0)
+        defer { F.deallocate(); P.deallocate() }
+        for k in 0..<K { (F + k * n).initialize(repeating: base[k], count: n) }
+        if link == .softmax { P.initialize(repeating: 0, count: n * K) }
         var trees = [Tree](), index = [Int]()
         var rng = SeededRandom(seed)
+        let block = 8192, everyRow = (0..<n).map { Int32($0) }, spread = link
         for round in 0..<rounds {
-            var P = F
-            if link == .softmax { P.data.withUnsafeMutableBufferPointer { p in for i in 0..<n { softmaxInPlace(p.baseAddress! + i * K, K) } } }
-            let rows: [Int32] = subsample < 1 ? (0..<n).compactMap { rng.uniform() < subsample ? Int32($0) : nil } : (0..<n).map { Int32($0) }
-            let used = rows.count > 1 ? rows : (0..<n).map { Int32($0) }
-            let fresh = parallelMap(K) { k -> (Tree, [Double]) in
-                var g = [Double](repeating: 0, count: n), h = g
-                for i in 0..<n {
-                    switch link {
-                    case .sigmoid: let p = sigmoid(F[i, 0]); g[i] = sw[i] * (y[i] - p); h[i] = sw[i] * max(p * (1 - p), 1e-9)
-                    case .softmax: let p = P[i, k]; g[i] = sw[i] * ((Int(y[i]) == k ? 1 : 0) - p); h[i] = sw[i] * max(p * (1 - p), 1e-9)
-                    default: g[i] = sw[i] * (y[i] - F[i, 0]); h[i] = sw[i]
+            if Stop.requested { break }
+            if spread == .softmax {
+                DispatchQueue.concurrentPerform(iterations: (n + block - 1) / block) { b in
+                    withUnsafeTemporaryAllocation(of: Double.self, capacity: K) { row in
+                        let row = row.baseAddress!
+                        for i in (b * block)..<min(n, (b + 1) * block) {
+                            for k in 0..<K { (row + k).initialize(to: F[k * n + i]) }
+                            softmaxInPlace(row, K)
+                            for k in 0..<K { P[k * n + i] = row[k] }
+                        }
                     }
                 }
+            }
+            let rows: [Int32] = subsample < 1 ? everyRow.filter { _ in rng.uniform() < subsample } : everyRow
+            let used = rows.count > 1 ? rows : everyRow
+            let fresh = parallelMap(K) { k -> Tree in
+                let f = F + k * n, q = P + (spread == .softmax ? k * n : 0)
+                var g = [Double](repeating: 0, count: n), h = g
+                g.withUnsafeMutableBufferPointer { g in h.withUnsafeMutableBufferPointer { h in y.withUnsafeBufferPointer { y in sw.withUnsafeBufferPointer { sw in
+                    switch spread {
+                    case .sigmoid: for i in 0..<n { let p = sigmoid(f[i]); g[i] = sw[i] * (y[i] - p); h[i] = sw[i] * max(p * (1 - p), 1e-9) }
+                    case .softmax: for i in 0..<n { let p = q[i]; g[i] = sw[i] * ((Int(y[i]) == k ? 1 : 0) - p); h[i] = sw[i] * max(p * (1 - p), 1e-9) }
+                    default: for i in 0..<n { g[i] = sw[i] * (y[i] - f[i]); h[i] = sw[i] }
+                    }
+                } } } }
                 var grower = TreeGrower(binned: binned, target: g, hessian: h, outputs: 1, options: options, seed: seed &+ round &* 7919 &+ k)
                 let tree = grower.grow(rows: used)
-                let step = X.data.withUnsafeBufferPointer { xp in (0..<n).map { tree.values[tree.leaf(xp.baseAddress! + $0 * X.cols)] } }
-                return (tree, step)
+                X.data.withUnsafeBufferPointer { xp in tree.values.withUnsafeBufferPointer { v in for i in 0..<n { f[i] += rate * v[tree.leaf(xp.baseAddress! + i * X.cols)] } } }
+                return tree
             }
-            for (k, f) in fresh.enumerated() {
-                trees.append(f.0); index.append(k)
-                for i in 0..<n { F[i, k] += rate * f.1[i] }
-            }
+            for (k, t) in fresh.enumerated() { trees.append(t); index.append(k) }
         }
         return TreeEnsemble(trees: trees, weights: [Double](repeating: rate, count: trees.count), outputIndex: index,
                             base: base, link: link, features: X.cols)
@@ -452,6 +567,7 @@ enum TreeLearners {
         var opt = GrowOptions(); opt.maxDepth = depth
         let all = (0..<n).map { Int32($0) }
         for r in 0..<rounds {
+            if r > 0 && Stop.requested { break }
             let (t, h) = targets(y, task, w)
             var g = TreeGrower(binned: binned, target: t.data, hessian: h, outputs: t.cols, options: opt, seed: seed &+ r)
             var tree = g.grow(rows: all)

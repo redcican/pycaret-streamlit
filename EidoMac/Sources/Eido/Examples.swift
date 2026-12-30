@@ -143,9 +143,10 @@ extension Example {
         .init(id: 80, name: "Handwritten Digits", about: "Handwritten digits, 64 inputs", task: .classification, rows: 5_620, columns: 65, bytes: 834_735, target: "class"),
         .init(id: 73, name: "Mushroom", about: "Edible or poisonous mushrooms, all text", task: .classification, rows: 8_124, columns: 23, bytes: 387_093, target: "poisonous"),
         .init(id: 59, name: "Letter Recognition", about: "Printed letters, 26 classes", task: .classification, rows: 20_000, columns: 17, bytes: 712_666, target: "lettr"),
+        .init(id: 222, name: "Bank Marketing", about: "Term deposit sales by phone, imbalanced", task: .classification, rows: 45_211, columns: 17, bytes: 3_542_816, target: "y", ignored: ["duration"]),
         .init(id: 296, name: "Diabetes 130-US Hospitals", about: "Hospital readmission of diabetes patients", task: .classification, rows: 101_766, columns: 50, bytes: 19_545_081, target: "readmitted", ignored: ["encounter_id", "patient_nbr"]),
         .init(id: 891, name: "CDC Diabetes Health Indicators", about: "Diabetes from a health survey, imbalanced", task: .classification, rows: 253_680, columns: 23, bytes: 13_494_568, target: "Diabetes_binary", ignored: ["ID"]),
-        .init(id: 31, name: "Covertype", about: "Forest cover type, 7 classes", task: .classification, rows: 581_012, columns: 55, bytes: 80_000_000, target: "Cover_Type"),
+        .init(id: 31, name: "Covertype", about: "Forest cover type, 7 classes", task: .classification, rows: 581_012, columns: 55, bytes: 75_751_077, target: "Cover_Type"),
         .init(id: 42, name: "Glass Identification", about: "Glass samples by chemical content", task: .clustering, rows: 214, columns: 11, bytes: 10_820, ignored: ["Id_number", "Type_of_glass"]),
         .init(id: 257, name: "User Knowledge Modeling", about: "Students by study habits", task: .clustering, rows: 403, columns: 6, bytes: 12_577, ignored: ["UNS"]),
         .init(id: 292, name: "Wholesale Customers", about: "Wholesale customers by yearly spending", task: .clustering, rows: 440, columns: 8, bytes: 15_021, ignored: ["Region", "Channel"]),
@@ -155,5 +156,6 @@ extension Example {
         .init(id: 488, name: "Facebook Live Sellers", about: "Facebook posts by reactions, very skewed", task: .clustering, rows: 7_050, columns: 12, bytes: 345_174, ignored: ["status_id", "status_type", "status_published"]),
         .init(id: 602, name: "Dry Bean", about: "Beans by shape measured from images", task: .clustering, rows: 13_611, columns: 17, bytes: 2_484_757, ignored: ["Class"]),
         .init(id: 372, name: "HTRU2 Pulsars", about: "Pulsar candidates from a radio survey", task: .clustering, rows: 17_898, columns: 9, bytes: 1_748_122, ignored: ["class"]),
+        .init(id: 229, name: "Skin Segmentation", about: "Colors of skin and other pixels in photos", task: .clustering, rows: 245_057, columns: 4, bytes: 3_400_827, ignored: ["y"])
     ]
 }

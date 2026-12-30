@@ -141,6 +141,9 @@ final class Store {
         let mine = ticket
         busy = label; progress = nil; busyIn = section
         job = Task.detached(priority: .userInitiated) { [weak self] in
+            // Without this macOS slows the work down while another app is in front, or lets the Mac go to sleep.
+            let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: label)
+            defer { ProcessInfo.processInfo.endActivity(activity) }
             let r = Result { try work() }
             let stopped = Task.isCancelled
             await self?.finish(mine, r, stopped, done)

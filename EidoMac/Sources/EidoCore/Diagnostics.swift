@@ -18,6 +18,29 @@ public enum Diagnostics {
 
     private static func heads(_ classes: [String]) -> [Int] { classes.count == 2 ? [1] : Array(classes.indices) }
 
+    /// Leaves out points that would move a line by less than a pixel. A large holdout otherwise has a point for almost every row,
+    /// which freezes the chart. The points that stay are exact.
+    static func thin(_ c: [CurvePoint], step: Double = 0.004) -> [CurvePoint] {
+        var out = PointBuilder(), last: CurvePoint?
+        for (i, p) in c.enumerated() {
+            let end = i + 1 == c.count || c[i + 1].series != p.series
+            if let l = last, l.series == p.series, !end, abs(p.x - l.x) < step, abs(p.y - l.y) < step { continue }
+            out.add(p.x, p.y, p.series, band: p.band); last = p
+        }
+        return out.out
+    }
+    /// With many classes the lines cover each other, so each needs fewer points.
+    private static func step(_ classes: Int) -> Double { min(0.0125, 0.004 * max(1, Double(classes) / 8)) }
+    public static let shownRows = 3000      // scatter charts draw at most this many rows of each kind
+    /// Actual and predicted values, or residuals, of random training and holdout rows.
+    public static func fitted(_ e: Experiment, _ m: TrainedModel, residuals: Bool) -> [CurvePoint] {
+        var b = PointBuilder()
+        for (X, y, name) in [(e.XtrainRaw, e.yTrain, "Training"), (e.Xtest, e.yTest, "Holdout")] {
+            let idx = sample(X.rows, shownRows), p = m.output(X.selectRows(idx)).data
+            for (q, i) in idx.enumerated() { b.add(residuals ? p[q] : y[i], residuals ? y[i] - p[q] : p[q], name) }
+        }
+        return b.out
+    }
     public static func roc(_ y: [Double], _ P: Matrix, _ classes: [String]) -> [CurvePoint] {
         var b = PointBuilder()
         for k in heads(classes) {
@@ -31,7 +54,7 @@ public enum Diagnostics {
                 if q + 1 == o.count || s[o[q + 1]] != s[i] { b.add(Double(fp) / Double(neg), Double(tp) / Double(pos), name) }
             }
         }
-        return b.out
+        return thin(b.out, step: step(classes.count))
     }
     public static func precisionRecall(_ y: [Double], _ P: Matrix, _ classes: [String]) -> [CurvePoint] {
         var b = PointBuilder()
@@ -44,7 +67,7 @@ public enum Diagnostics {
                 if q + 1 == o.count || s[o[q + 1]] != s[i] { b.add(Double(tp) / Double(pos), Double(tp) / Double(q + 1), classes.count == 2 ? "Model" : classes[k]) }
             }
         }
-        return b.out
+        return thin(b.out, step: step(classes.count))
     }
     /// Precision, recall, F1 and queue rate of one class against the decision threshold.
     public static func threshold(_ y: [Double], _ P: Matrix, positive k: Int) -> [CurvePoint] {
@@ -80,11 +103,14 @@ public enum Diagnostics {
         let H = Z.times(LinAlg.solveSPD(G, LinAlg.identity(X.cols)))
         let (c, b) = Learners.ridgeSolve(Z, Learners.column(y), alpha: 0), f = Z.times(c).data
         let r = (0..<n).map { y[$0] - f[$0] - b[0] }, s2 = max(r.reduce(0) { $0 + $1 * $1 } / Double(n - p), 1e-12)
-        var out = PointBuilder()
-        for i in 0..<n {
+        let all = (0..<n).map { i -> Double in
             let h = min(0.999, 1 / Double(n) + (0..<X.cols).reduce(0) { $0 + H[i, $1] * Z[i, $1] })
-            out.add(Double(i), r[i] * r[i] / (Double(p) * s2) * h / ((1 - h) * (1 - h)), "Cook's distance")
+            return r[i] * r[i] / (Double(p) * s2) * h / ((1 - h) * (1 - h))
         }
+        // The rows that matter most are always drawn, the others at random.
+        let top = Set(all.indices.sorted { all[$0] > all[$1] }.prefix(shownRows / 6))
+        var out = PointBuilder()
+        for i in top.union(sample(n, shownRows)).sorted() { out.add(Double(i), all[i], "Cook's distance") }
         return out.out
     }
 
@@ -327,24 +353,31 @@ public struct ColumnProfile: Sendable, Identifiable {
 public struct DataProfile: Sendable {
     public let rows: Int, duplicates: Int, missingCells: Int
     public let columns: [ColumnProfile]
-    public let correlationNames: [String]
-    public let correlation: Matrix
 
     public init(_ t: Table) {
         rows = t.rowCount
         let n = t.rowCount
         columns = parallelMap(t.columns.count) { DataProfile.profile(t.columns[$0]) }
         missingCells = columns.reduce(0) { $0 + $1.missing }
-        let strings = t.columns.map(\.strings)
-        var seen = Set<[String?]>(), dup = 0
-        for i in 0..<n where !seen.insert(strings.map { $0[i] }).inserted { dup += 1 }
-        duplicates = dup
-        let num = Array(t.columns.filter { $0.isNumeric && $0.missing < n }.prefix(40))
-        correlationNames = num.map(\.name)
-        let ranks = num.map { c -> [Double] in let ok = c.numbers.filter { !$0.isNaN }, m = Stats.mean(ok); return c.numbers.map { $0.isNaN ? m : $0 } }
-        var C = LinAlg.identity(num.count)
-        for i in num.indices { for j in 0..<i { let r = Stats.correlation(ranks[i], ranks[j]); C[i, j] = r; C[j, i] = r } }
-        correlation = C
+        duplicates = n - Set(DataProfile.fingerprints(t)).count
+    }
+    struct Fingerprint: Hashable { let a: Int, b: Int }
+    /// 128 bits per row. Equal rows share them, and two different rows of any real file practically never do.
+    /// Comparing the rows as text took gigabytes on large files.
+    static func fingerprints(_ t: Table) -> [Fingerprint] {
+        let n = t.rowCount, block = 4096
+        return parallelMap((n + block - 1) / block) { q -> [Fingerprint] in
+            let lo = q * block, hi = Swift.min(n, lo + block)
+            var a = [Hasher](repeating: Hasher(), count: hi - lo), b = a
+            for i in b.indices { b[i].combine(1) }
+            for c in t.columns {
+                switch c.values {
+                case .numeric(let v): for i in lo..<hi { let x = v[i].isNaN ? Double.nan : v[i]; let k = x == 0 ? 0 : x.bitPattern; a[i - lo].combine(k); b[i - lo].combine(k) }
+                case .text(let v): for i in lo..<hi { a[i - lo].combine(v[i]); b[i - lo].combine(v[i]) }
+                }
+            }
+            return a.indices.map { Fingerprint(a: a[$0].finalize(), b: b[$0].finalize()) }
+        }.flatMap { $0 }
     }
     static func profile(_ c: Column) -> ColumnProfile {
         let n = c.count, miss = c.missing

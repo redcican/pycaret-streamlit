@@ -134,13 +134,22 @@ func squaredDistance(_ a: UnsafePointer<Double>, _ b: UnsafePointer<Double>, _ n
 
 /// Squared distances between every row of `a` and every row of `b`.
 func pairwiseSquared(_ a: Matrix, _ b: Matrix) -> Matrix {
-    let rows = parallelMap(a.rows) { i -> [Double] in
+    let n = b.rows, p = a.cols
+    if a.rows == 0 || n == 0 || p == 0 { return Matrix(rows: a.rows, cols: n) }
+    // Workers write into the result itself, so memory never holds it twice.
+    let data = [Double](unsafeUninitializedCapacity: a.rows * n) { out, count in
+        let o = out.baseAddress!, block = max(1, min(256, 65_536 / n)), blocks = (a.rows + block - 1) / block
         a.data.withUnsafeBufferPointer { ap in b.data.withUnsafeBufferPointer { bp in
-            guard a.cols > 0, let x = ap.baseAddress, let y = bp.baseAddress else { return [Double](repeating: 0, count: b.rows) }
-            return (0..<b.rows).map { squaredDistance(x + i * a.cols, y + $0 * b.cols, a.cols) }
+            let x = ap.baseAddress!, y = bp.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: blocks) { q in
+                for i in (q * block)..<min(a.rows, (q + 1) * block) {
+                    for k in 0..<n { (o + i * n + k).initialize(to: squaredDistance(x + i * p, y + k * p, p)) }
+                }
+            }
         } }
+        count = a.rows * n
     }
-    return Matrix(rows: a.rows, cols: b.rows, data: Array(rows.joined()))
+    return Matrix(rows: a.rows, cols: n, data: data)
 }
 
 /// Runs `f` on blocks of rows and joins the results, so that work which compares every row with a reference set needs bounded memory.
@@ -148,17 +157,42 @@ func inBatches(_ X: Matrix, cols: Int, size: Int = 2048, _ f: (Matrix) -> Matrix
     if X.rows <= size { return f(X) }
     var data = [Double]()
     data.reserveCapacity(X.rows * cols)
-    for s in stride(from: 0, to: X.rows, by: size) { data += f(X.selectRows(Array(s..<min(X.rows, s + size)))).data }
+    for s in stride(from: 0, to: X.rows, by: size) { if Stop.requested { data += [Double](repeating: 0, count: X.rows * cols - data.count); break }; data += f(X.selectRows(Array(s..<min(X.rows, s + size)))).data }
     return Matrix(rows: X.rows, cols: cols, data: data)
 }
 
+/// Tells long loops that the person pressed Stop. Worker threads do not belong to the task that started them, so `parallelMap` hands it on.
+/// A loop that sees `requested` leaves early with an unfinished result, and whoever called it must then call `check()`, which throws it away.
+enum Stop {
+    struct Owner: @unchecked Sendable { let task: UnsafeCurrentTask }      // only isCancelled is read, which any thread may do
+    @TaskLocal static var owner: Owner?
+    static var current: Owner? { owner ?? withUnsafeCurrentTask { $0.map(Owner.init) } }
+    static var requested: Bool { current?.task.isCancelled ?? false }
+    static func check() throws { if requested { throw CancellationError() } }
+}
+
 /// Ordered parallel map over all performance cores.
-func parallelMap<T>(_ n: Int, _ body: @escaping (Int) -> T) -> [T] {
-    if n <= 1 { return (0..<max(0, n)).map(body) }
+func parallelMap<T>(_ n: Int, lanes: Int = .max, _ body: @escaping (Int) -> T) -> [T] {
+    if n <= 1 || lanes <= 1 { return (0..<max(0, n)).map(body) }
+    if lanes < n {
+        // Each lane takes the next item when it is free.
+        let lock = NSLock()
+        var next = 0, out = [T?](repeating: nil, count: n)
+        _ = parallelMap(lanes) { _ in
+            while true {
+                lock.lock(); let i = next; next += 1; lock.unlock()
+                if i >= n { return }
+                let v = body(i)
+                lock.lock(); out[i] = v; lock.unlock()
+            }
+        }
+        return out.map { $0! }
+    }
     let buffer = UnsafeMutablePointer<T?>.allocate(capacity: n)
     buffer.initialize(repeating: nil, count: n)
     defer { buffer.deinitialize(count: n); buffer.deallocate() }
-    DispatchQueue.concurrentPerform(iterations: n) { buffer[$0] = body($0) }
+    let owner = Stop.current     // the caller waits here, so its task outlives the workers
+    DispatchQueue.concurrentPerform(iterations: n) { i in Stop.$owner.withValue(owner) { buffer[i] = body(i) } }
     return (0..<n).map { buffer[$0]! }
 }
 
@@ -295,6 +329,7 @@ func lbfgs(_ start: [Double], iterations: Int = 200, tolerance: Double = 1e-6, _
     var history: [(s: [Double], y: [Double], rho: Double)] = []
     func inner(_ a: [Double], _ b: [Double]) -> Double { var r = 0.0; for i in a.indices { r += a[i] * b[i] }; return r }
     for _ in 0..<iterations {
+        if Stop.requested { break }
         if (g.map { abs($0) }.max() ?? 0) < tolerance { break }
         var d = g
         var alphas = [Double]()

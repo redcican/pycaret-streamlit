@@ -41,6 +41,7 @@ enum Learners {
         let t = X.transposed, G = t.times(X), c = t.times(column(y)).data
         var b = [Double](repeating: 0, count: p), Gb = b
         for _ in 0..<1000 {
+            if Stop.requested { break }
             var change = 0.0
             for j in 0..<p {
                 let gjj = G[j, j] / n
@@ -208,6 +209,7 @@ enum Learners {
         let p = X.cols
         var w = [Double](repeating: 0, count: p), b = 0.0, aw = w, ab = 0.0, steps = 0.0
         for epoch in 0..<60 {
+            if Stop.requested { break }
             for i in Array(0..<X.rows).shuffled(using: &rng) {
                 var f = b, q = 1.0
                 for j in 0..<p { f += w[j] * X[i, j]; q += X[i, j] * X[i, j] }
@@ -327,6 +329,8 @@ enum Learners {
     static func platt(_ f: [Double], _ y: [Double]) -> [Double] {
         let pos = y.reduce(0, +), neg = Double(y.count) - pos
         let hi = (pos + 1) / (pos + 2), lo = 1 / (neg + 2)
+        // On rare classes the scores hardly vary, and the search stopped before it found their direction. Equal spread fixes that.
+        let mid = Stats.mean(f), spread = max(Stats.std(f), 1e-12), f = f.map { ($0 - mid) / spread }
         let r = lbfgs([1, 0], iterations: 100) { t in
             var L = 0.0, a = 0.0, b = 0.0
             for i in f.indices {
@@ -338,7 +342,7 @@ enum Learners {
             let n = Double(f.count)
             return (L / n, [a / n, b / n])
         }
-        return r
+        return [r[0] / spread, r[1] - r[0] * mid / spread]
     }
 
     /// Dual coordinate descent. epsilon < 0 selects hinge classification with y in {-1, 1}, otherwise epsilon regression.
@@ -347,6 +351,7 @@ enum Learners {
         var rng = SeededRandom(seed)
         var a = [Double](repeating: 0, count: n), f = a
         for _ in 0..<200 {
+            if Stop.requested { break }
             var change = 0.0
             for i in Array(0..<n).shuffled(using: &rng) {
                 let q = max(Q[i, i], 1e-12), old = a[i]
@@ -384,8 +389,7 @@ enum Learners {
     }
     static func supportVector(_ X: Matrix, _ y: [Double], _ obj: Objective, C: Double, gammaFactor: Double, epsilon: Double, seed: Int) -> FittedModel {
         let gamma = defaultGamma(X, gammaFactor)
-        let K = rbf(X, gamma)
-        var Q = K
+        var Q = rbf(X, gamma)
         for i in Q.data.indices { Q.data[i] += 1 }      // the constant kernel term is the bias
         guard case .classification(let classes) = obj else {
             let a = dualDescent(Q, y, C: C, epsilon: epsilon, seed: seed)
@@ -413,6 +417,7 @@ enum Learners {
             var w = [Double](repeating: 0, count: p + 1), a = [Double](repeating: 0, count: n)
             let q = (0..<n).map { i in 1 + (0..<p).reduce(0) { $0 + X[i, $1] * X[i, $1] } }
             for _ in 0..<100 {
+                if Stop.requested { break }
                 var change = 0.0
                 for i in Array(0..<n).shuffled(using: &rng) {
                     var f = w[p]
@@ -445,6 +450,7 @@ enum Learners {
             let t = y.map { Int($0) == heads[h] ? 1.0 : 0.0 }
             var f = [Double](repeating: 0, count: n), a = f
             for _ in 0..<25 {
+                if Stop.requested { break }
                 let p = f.map { sigmoid($0) }, s = p.map { max($0 * (1 - $0), 1e-10).squareRoot() }
                 var B = K
                 for i in 0..<n { for j in 0..<n { B[i, j] *= s[i] * s[j] }; B[i, i] += 1 }
@@ -471,6 +477,7 @@ enum Learners {
         var net = DenseNetwork(sizes: [X.cols] + hidden + [K], rng: &rng)
         var best = Double.infinity, stale = 0
         for _ in 0..<epochs {
+            if Stop.requested { break }
             let order = Array(0..<n).shuffled(using: &rng)
             var total = 0.0
             for s in stride(from: 0, to: n, by: batch) {
@@ -484,7 +491,7 @@ enum Learners {
                     } else { let d = g[r, 0] - y[i]; total += 0.5 * d * d; g[r, 0] = d }
                     for k in 0..<K { g[r, k] /= m }
                 }
-                net.adam(net.backward(acts, g), rate: rate, decay: alpha / m)
+                net.adam(net.backward(acts, g, inputs: false), rate: rate, decay: alpha / m)
             }
             total /= Double(n)
             if total < best - 1e-4 { best = total; stale = 0 } else { stale += 1; if stale >= 15 { break } }
