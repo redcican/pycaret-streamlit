@@ -333,9 +333,10 @@ struct BarList: View {
 struct Histogram: View {
     let values: [Double]
     let label: String
+    var height: CGFloat = 220
     var body: some View {
         let p = DataProfile(EidoCore.Table(columns: [Column(name: label, values: .numeric(values))])).columns[0]
-        ColumnBars(profile: p).frame(height: 220)
+        ColumnBars(profile: p).frame(height: height)
     }
 }
 struct ColumnBars: View {
@@ -361,27 +362,5 @@ private struct BinScale: ViewModifier {
         let top = Double(max(1, profile.bins.map(\.count).max() ?? 1)) * 1.05
         if profile.isNumeric, let a = profile.bins.first?.low, let b = profile.bins.last?.high, a < b { content.chartXAxis { AxisMarks(preset: .aligned) }.chartXScale(domain: a...b).chartYScale(domain: 0...top) }
         else { content.chartYScale(domain: 0...top) }
-    }
-}
-/// Labeled grid of shaded cells for confusion and correlation matrices.
-struct HeatGrid: View {
-    let rows: [String], cols: [String]
-    let text: (Int, Int) -> String
-    let color: (Int, Int) -> Color
-    var cell: CGFloat = 54
-    var body: some View {
-        ScrollView(.horizontal) {
-            Grid(horizontalSpacing: 2, verticalSpacing: 2) {
-                GridRow { Color.clear.frame(width: 1, height: 1); ForEach(cols.indices, id: \.self) { Text(cols[$0]).font(.caption2).lineLimit(1).frame(width: cell).help(cols[$0]) } }
-                ForEach(rows.indices, id: \.self) { i in
-                    GridRow {
-                        Text(rows[i]).font(.caption2).lineLimit(1).frame(maxWidth: 130, alignment: .trailing).help(rows[i])
-                        ForEach(cols.indices, id: \.self) { j in
-                            Text(text(i, j)).font(.caption.monospacedDigit()).frame(width: cell, height: min(cell, 36)).background(color(i, j), in: RoundedRectangle(cornerRadius: 4)).help("\(rows[i]) / \(cols[j]): \(text(i, j))")
-                        }
-                    }
-                }
-            }.padding(2)
-        }
     }
 }
