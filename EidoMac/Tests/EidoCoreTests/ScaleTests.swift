@@ -33,13 +33,13 @@ final class ScaleTests: XCTestCase {
 
     /// Stopping a comparison must not list the unfinished model as failed.
     func testStoppedComparisonAddsNoRow() async throws {
-        let (X, y) = data(20_000, 10)
+        let (X, y) = data(60_000, 10)
         let t = Table(columns: (0..<10).map { Column(name: "x\($0)", values: .numeric(X.column($0))) } + [Column(name: "y", values: .numeric(y))])
         let e = try Experiment(table: t, target: "y", classification: false, config: PrepConfig())
         final class Box: @unchecked Sendable { var rows = [LeaderboardRow]() }
         let box = Box()
         let job = Task.detached { try e.compare(["catboost"]) { box.rows.append($0) } }
-        try await Task.sleep(for: .milliseconds(500)); job.cancel(); _ = await job.result
+        try await Task.sleep(for: .milliseconds(200)); job.cancel(); _ = await job.result
         XCTAssertTrue(box.rows.isEmpty)
     }
 
