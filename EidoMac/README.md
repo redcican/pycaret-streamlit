@@ -18,6 +18,8 @@ To work on it in Xcode, open `Package.swift`. To run the tests:
 swift test -c release -Xswiftc -enable-testing
 ```
 
+`StressTests` runs every method on real files. It is skipped unless `EIDO_STRESS` names a folder with the files and a `datasets.json` that describes them.
+
 ## Where the original features went
 
 | Original page | Here | Added |
@@ -45,6 +47,8 @@ swift test -c release -Xswiftc -enable-testing
 - The Conditional GAN and Copula GAN use a Wasserstein critic with weight clipping. They are simpler than the SDV versions.
 - "Incremental" PCA gives the same result as linear PCA.
 - Some methods train on a random sample when the file is large: Gaussian process 1,000 rows, kernel ridge 3,000, radial and regression SVM 5,000, and clustering methods that need all pairwise distances 3,000.
+- Scatter charts draw at most 3,000 random rows of each kind, and the Cook's distance chart always includes the most influential rows. ROC and precision-recall lines leave out points that would not visibly move the line. Silhouette scores use 2,000 random rows.
+- Date columns are treated as text, so models cannot learn from the hour, weekday or season in them.
 - Models are saved as `.eidomodel` files. Pickle files from the original app cannot be opened.
 - Old `.xls` files need to be saved as `.xlsx` first.
 
