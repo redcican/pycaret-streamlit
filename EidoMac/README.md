@@ -20,6 +20,16 @@ swift test -c release -Xswiftc -enable-testing
 
 `StressTests` runs every method on real files. It is skipped unless `EIDO_STRESS` names a folder with the files and a `datasets.json` that describes them.
 
+## From a file to predictions
+
+1. **Data**: open a file, choose the column to predict and read the warnings.
+2. **Explore** and **Prepare** are optional. The recommended settings suit most files.
+3. **Train Models** prepares the data, compares every model on the same folds and trains the best one. Tune it, or build a blend, if you want more.
+4. **Analyze** shows whether you can trust it and what it relies on.
+5. **Predict** new rows, then keep the model as a file.
+
+Changing a setting in Prepare keeps the models you trained, marked "earlier settings". Choosing another file, target or task clears them, and Eido asks first.
+
 ## Where the original features went
 
 | Original page | Here | Added |
@@ -33,6 +43,7 @@ swift test -c release -Xswiftc -enable-testing
 
 ## How scores are measured
 
+- The number of folds is chosen by the size of the file: 10, or 5 above 5,000 training rows and 3 above 100,000. You can set it yourself in Prepare, under Validation.
 - Files with at most 500 training rows are scored with 5 folds repeated 5 times, unless you turn it off in Prepare or use group folds. One round of folds is too noisy to rank models on so few rows.
 - Every leaderboard includes a guess: the average, or how common each class is.
 - "Tied" means that the difference to the best model could be chance, by the corrected resampled t-test of Nadeau and Bengio at 5%. It does not prove that the models are equally good.
@@ -45,10 +56,10 @@ swift test -c release -Xswiftc -enable-testing
 - Prediction ranges come from out-of-fold errors. They usually cover close to the chosen share of rows, but this is not guaranteed.
 - The boosting models follow the methods of XGBoost, LightGBM and CatBoost but are not those libraries. Scores will be close, not identical.
 - The Conditional GAN and Copula GAN use a Wasserstein critic with weight clipping. They are simpler than the SDV versions.
-- "Incremental" PCA gives the same result as linear PCA.
+- "Incremental" PCA gives the same result as linear PCA, so the app offers only linear and kernel.
 - Some methods train on a random sample when the file is large: Gaussian process 1,000 rows, kernel ridge 3,000, radial and regression SVM 5,000, and clustering methods that need all pairwise distances 3,000.
 - Scatter charts draw at most 3,000 random rows of each kind, and the Cook's distance chart always includes the most influential rows. ROC and precision-recall lines leave out points that would not visibly move the line. Silhouette scores use 2,000 random rows.
-- Date columns are treated as text, so models cannot learn from the hour, weekday or season in them.
+- Date columns become year, month, day, weekday and hour. A running count of days is left out, because it would let models look up neighbouring rows. Time zones are read but not used.
 - Models are saved as `.eidomodel` files. Pickle files from the original app cannot be opened.
 - Old `.xls` files need to be saved as `.xlsx` first.
 

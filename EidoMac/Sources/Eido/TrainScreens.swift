@@ -4,7 +4,7 @@ import EidoCore
 
 struct TrainScreen: View {
     @Environment(Store.self) private var store
-    var body: some View { if let e = store.experiment { TrainBody(e: e) } else { NeedsSetup() } }
+    var body: some View { if let e = store.experiment { TrainBody(e: e) } else { NeedsSetup().onAppear { store.prepareQuietly() } } }
 }
 struct MetricPicker: View {
     let metrics: [Metric]
@@ -75,7 +75,7 @@ private struct TrainBody: View {
             } else { TrainedPane(e: e) }
         }
     }
-    private var action: String { switch store.options.mode { case .compare: return "Compare"; case .single, .ensemble: return "Train"; case .tune: return "Tune" } }
+    private var action: String { switch store.options.mode { case .compare: return "Compare Models"; case .single, .ensemble: return "Train"; case .tune: return "Tune" } }
     private var blocked: Bool {
         let o = store.options
         switch o.mode {
@@ -87,17 +87,22 @@ private struct TrainBody: View {
     private func run() { store.runTraining() }
 }
 extension Store {
+    /// Prepares the data when a screen needs it and nothing else is going on.
+    func prepareQuietly() { if table != nil && busy == nil && !isPrepared { prepare() } }
+}
+extension Store {
     /// Starts whatever the Train inspector is set to.
-    func runTraining() {
+    func runTraining() { whenPrepared { [self] in runPrepared() } }
+    private func runPrepared() {
         guard let e = experiment else { return }
         let o = options
         func usable(_ id: String, _ fallback: String) -> String { Catalog.find(id, e.objective) == nil ? fallback : id }
         switch o.mode {
         case .compare:
             let all = Set(Catalog.algorithms(for: e.objective).map(\.id)), chosen = o.chosen.intersection(all)
-            compare(chosen.isEmpty ? all : chosen, folds: nil, crossValidation: o.cross, metric: rankMetric)
-        case .single: train(.single(usable(o.id, "lightgbm"), o.params), crossValidation: o.cross)
-        case .tune: var q = o.tune; q.metric = rankMetric; q.folds = o.tuneFolds; tune(usable(o.tuneID, "lightgbm"), options: q)
+            compare(chosen.isEmpty ? all : chosen, folds: nil, crossValidation: true, metric: rankMetric)
+        case .single: train(.single(usable(o.id, "lightgbm"), o.params))
+        case .tune: var q = o.tune; q.metric = rankMetric; q.folds = min(5, e.scheme.folds); tune(usable(o.tuneID, "lightgbm"), options: q)
         case .ensemble:
             let rs = o.layer.sorted().compactMap { layerRecipe($0) }
             switch o.kind {
@@ -128,12 +133,15 @@ private struct TrainInspector: View {
             case .tune: tune
             case .ensemble: ensemble
             }
-            SwiftUI.Section { Label(scheme, systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary) }
+            SwiftUI.Section {
+                Label(scheme, systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
+                if store.stale { Label("Settings in Prepare changed. The next run uses them.", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(.secondary) }
+            }
         }.formStyle(.grouped)
     }
     private var scheme: String {
         let s = e.scheme
-        return s.repeats > 1 ? "This is a small file, so scores average \(s.folds) folds repeated \(s.repeats) times." : "Scores average \(s.folds) folds. Change this in Prepare."
+        return s.repeats > 1 ? "This is a small file, so scores average \(s.folds) folds repeated \(s.repeats) times." : "Scores average \(s.folds) folds. You can change this in Prepare, under Validation."
     }
     private var all: [Algorithm] { Catalog.algorithms(for: e.objective) }
     private var metric: Binding<String> { Binding(get: { store.rankMetric.id }, set: { store.options.metric = $0 }) }
@@ -142,8 +150,7 @@ private struct TrainInspector: View {
         SwiftUI.Section {
             MultiPicker(label: "Models", options: all.map(\.id), selection: $store.options.chosen, names: { id in all.first { $0.id == id }?.name ?? id }, none: "All \(all.count)")
             MetricPicker(metrics: e.metrics, selection: metric)
-            Toggle("Cross validation", isOn: $store.options.cross)
-        } header: { Label("Compare", systemImage: "list.number") } footer: { Text("Every model gets the same folds. Double-click a result to train it for use.").font(.caption).foregroundStyle(.secondary) }
+        } header: { Label("Compare", systemImage: "list.number") } footer: { Text("Every model gets the same folds. The best one is then trained for use. Double-click any other to use it instead.").font(.caption).foregroundStyle(.secondary) }
         SwiftUI.Section {
             Button { store.autoBlend(store.rankMetric) } label: { Label("Build Best Blend", systemImage: "drop.halffull").frame(maxWidth: .infinity) }.controlSize(.large).disabled(!store.canBlend)
         } footer: { Text("Mixes the compared and tuned models. It picks the mix that predicts held-out folds best, then scores it on new folds.").font(.caption).foregroundStyle(.secondary) }
@@ -151,7 +158,7 @@ private struct TrainInspector: View {
     @ViewBuilder private var single: some View {
         @Bindable var store = store
         if let a = Catalog.find(store.options.id, e.objective) ?? all.first {
-            SwiftUI.Section { AlgorithmPicker(e: e, id: Binding(get: { a.id }, set: { store.options.id = $0; store.options.params = [:] })); Toggle("Cross validation", isOn: $store.options.cross) } header: { Label("Model", systemImage: "cube") }
+            SwiftUI.Section { AlgorithmPicker(e: e, id: Binding(get: { a.id }, set: { store.options.id = $0; store.options.params = [:] })) } header: { Label("Model", systemImage: "cube") }
             if !a.space.isEmpty {
                 SwiftUI.Section {
                     ForEach(a.space) { s in ParamRow(spec: s, value: Binding(get: { store.options.params[s.id] ?? a.defaults[s.id] ?? s.range.lowerBound }, set: { store.options.params[s.id] = $0 })) }
@@ -170,10 +177,7 @@ private struct TrainInspector: View {
         SwiftUI.Section {
             EnumPicker(label: "Method", selection: $store.options.tune.search)
             IntRow(label: "Trials", value: $store.options.tune.iterations, range: 5...300)
-            IntRow(label: "Folds", value: $store.options.tuneFolds, range: 2...10)
-            Toggle("Stop weak trials early", isOn: $store.options.tune.prune)
-            Toggle("Keep the default if it is better", isOn: $store.options.tune.chooseBetter)
-        } header: { Label("Search", systemImage: "magnifyingglass") } footer: { Text("Bayesian search learns from earlier trials and usually needs the fewest. The winner is scored again on new folds, so its score is not just luck.").font(.caption).foregroundStyle(.secondary) }
+        } header: { Label("Search", systemImage: "magnifyingglass") } footer: { Text("Bayesian search learns from earlier trials and usually needs the fewest. Weak trials stop early. The winner is scored again on new folds, and the default stays if it does better there.").font(.caption).foregroundStyle(.secondary) }
     }
     @ViewBuilder private var ensemble: some View {
         @Bindable var store = store
@@ -183,7 +187,7 @@ private struct TrainInspector: View {
                 AlgorithmPicker(e: e, id: $store.options.base, label: "Base model")
                 IntRow(label: "Copies", value: $store.options.count, range: 2...100)
             } else {
-                MultiPicker(label: store.options.kind == .blend ? "Models" : "First layer", options: store.models.filter { !$0.opened }.map(\.id.uuidString) + all.map(\.id), selection: $store.options.layer,
+                MultiPicker(label: store.options.kind == .blend ? "Models" : "First layer", options: store.models.filter { $0.experiment === store.experiment }.map(\.id.uuidString) + all.map(\.id), selection: $store.options.layer,
                             names: { id in store.models.first { $0.id.uuidString == id }.map { "★ " + $0.model.name } ?? all.first { $0.id == id }?.name ?? id })
                 if store.options.kind == .stack { AlgorithmPicker(e: e, id: $store.options.meta, label: "Final model"); Toggle("Final model sees the original features", isOn: $store.options.pass) }
             }
@@ -256,6 +260,7 @@ private struct ComparePane: View {
         .onChange(of: store.rankMetric) { sort = [] }
     }
     private var note: String? {
+        if store.stale { return "From the earlier settings. Compare again to update" }
         let tied = ranked.filter { $0.tied }.count
         return tied > 0 ? "\(tied) more \(tied == 1 ? "is" : "are") too close to the best to call" : nil
     }
@@ -296,8 +301,8 @@ private struct ComparePane: View {
         }
     }
     private func row(_ id: String?) -> LeaderboardRow? { store.leaderboard.first { $0.id == id } }
-    private func usable(_ id: String?) -> Bool { store.busy == nil && row(id)?.result != nil }
-    private func use(_ id: String?) { if usable(id), let r = row(id) { store.train(r.recipe, cv: r.result?.folds.count ?? 0 > 1 ? r.result : nil) } }
+    private func usable(_ id: String?) -> Bool { store.busy == nil && !store.stale && row(id)?.result != nil }
+    private func use(_ id: String?) { if usable(id), let r = row(id) { store.use(r) } }
     private func tune(_ id: String?) { if usable(id), let id { store.options.tuneID = id; store.options.mode = .tune; store.inspector = true } }
 }
 private struct TunePane: View {
@@ -346,10 +351,11 @@ private struct TrainedPane: View {
                             Image(systemName: store.currentID == m.id ? "checkmark.circle.fill" : m.model.recipe.icon(m.model.objective)).foregroundStyle(store.currentID == m.id ? Color.accentColor : .secondary).frame(width: 20)
                             Text(m.model.name).lineLimit(1)
                             if m.opened { Tag(text: "opened", icon: "folder") }
+                            else if m.experiment !== store.experiment { Tag(text: "earlier settings", icon: "clock").help("Trained before you changed the settings in Prepare. Compare its test scores with care if you changed which rows are kept aside") }
                         }
                     }.width(min: 160, ideal: 270)
                     TableColumnForEach(Array(e.metrics.prefix(4))) { k in
-                        TableColumn("\(k.id) holdout") { (m: ModelEntry) in Text(short(m.model.testScores[k.id])).monospacedDigit().help(m.model.cvScores[k.id].map { "Cross validation: \(number($0))" } ?? "Not cross-validated") }.width(min: 84, ideal: 104)
+                        TableColumn("\(k.id) on test rows") { (m: ModelEntry) in Text(short(m.model.testScores[k.id])).monospacedDigit().help(m.model.cvScores[k.id].map { "Cross validation: \(number($0))" } ?? "Not cross-validated") }.width(min: 84, ideal: 104)
                     }
                 }
                 .contextMenu(forSelectionType: UUID.self) { ids in
@@ -372,7 +378,7 @@ private struct TrainedPane: View {
     }
     private var empty: String {
         switch store.options.mode {
-        case .compare: return "Compare models, then double-click one to use it."
+        case .compare: return "The best model appears here when comparing ends."
         case .tune: return "The best settings appear here when tuning ends."
         default: return "Set the options on the right, then choose Train."
         }
@@ -409,14 +415,14 @@ struct ClusterTrainScreen: View {
                 if a.needsCount && !store.clusterTuning.isEmpty { tuningChart }
             }
             .onChange(of: store.clusters?.created) { if let c = store.clusters, a.needsCount { k = c.model.clusterCount } }
-            .toolbar { ToolbarItemGroup(placement: .primaryAction) { RunButton(title: "Find Clusters") { store.cluster(id, k: k) }; InspectorButton() } }
+            .toolbar { ToolbarItemGroup(placement: .primaryAction) { RunButton(title: "Find Clusters") { store.whenPrepared { store.cluster(id, k: k) } }; InspectorButton() } }
             .inspector(isPresented: Bindable(store).inspector) {
                 Form {
                     if a.needsCount { SwiftUI.Section { IntRow(label: "Clusters", value: $k, range: 1...50) } header: { Label(a.name, systemImage: icon(id)) }; tuning(s) }
                     else { Label("This method has nothing to set.", systemImage: "checkmark.circle").foregroundStyle(.secondary) }
                 }.formStyle(.grouped).inspectorColumnWidth(min: 270, ideal: 300, max: 400)
             }
-        } else { NeedsSetup() }
+        } else { NeedsSetup().onAppear { store.prepareQuietly() } }
     }
     private var goal: Objective { classify ? .classification(classes: 2) : .regression }
     private var judge: Metric { let ms = Metric.all(for: goal); return ms.first { $0.id == metric } ?? ms[0] }

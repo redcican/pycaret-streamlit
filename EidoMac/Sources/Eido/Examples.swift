@@ -136,7 +136,7 @@ extension Example {
         .init(id: 374, name: "Appliances Energy Prediction", about: "Household energy use from room sensors", task: .regression, rows: 19_735, columns: 29, bytes: 4_489_645, target: "Appliances", ignored: ["date"]),
         .init(id: 464, name: "Superconductivity", about: "Critical temperature of superconductors, 81 inputs", task: .regression, rows: 21_263, columns: 82, bytes: 23_859_616, target: "critical_temp"),
         .init(id: 332, name: "Online News Popularity", about: "How often news articles are shared", task: .regression, rows: 39_644, columns: 61, bytes: 24_311_769, target: "shares", ignored: ["url", "timedelta"]),
-        .init(id: 492, name: "Metro Interstate Traffic Volume", about: "Hourly highway traffic with weather", task: .regression, rows: 48_204, columns: 9, bytes: 3_237_208, target: "traffic_volume", ignored: ["date_time"]),
+        .init(id: 492, name: "Metro Interstate Traffic Volume", about: "Hourly highway traffic with weather", task: .regression, rows: 48_204, columns: 9, bytes: 3_237_208, target: "traffic_volume", ignored: []),
         .init(id: 109, name: "Wine", about: "Three wine growers from chemical analysis", task: .classification, rows: 178, columns: 14, bytes: 11_480, target: "class"),
         .init(id: 45, name: "Heart Disease", about: "Heart disease level from clinical tests", task: .classification, rows: 303, columns: 14, bytes: 11_334, target: "num"),
         .init(id: 17, name: "Breast Cancer Wisconsin", about: "Benign or malignant breast tumors", task: .classification, rows: 569, columns: 32, bytes: 125_031, target: "Diagnosis", ignored: ["ID"]),

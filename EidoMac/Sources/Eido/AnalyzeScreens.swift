@@ -34,38 +34,37 @@ struct Computed<Value, Content: View>: View {
 struct AnalyzeScreen: View {
     @Environment(Store.self) private var store
     var body: some View {
-        if let e = store.experiment {
+        if store.table != nil || store.current != nil {
             if let m = store.current, m.opened { EmptyPrompt(title: "Opened models can only predict", text: "Analysis needs the data a model was trained on. Select a model you trained here.", icon: "cpu", action: "Go to Train") { store.section = .train } }
-            else if let m = store.current { AnalyzeBody(e: e, m: m).id(m.id) }
-            else { EmptyPrompt(title: "Train a model first", text: "Analysis explains the model you select in Train.", icon: "cpu", action: "Go to Train") { store.section = .train } }
-        } else { NeedsSetup() }
+            else if let m = store.current, let e = m.experiment { AnalyzeBody(e: e, m: m).id(m.id) }
+            else { EmptyPrompt(title: "Train a model first", text: "Analysis explains the model you select in Train.", icon: "cpu", action: "Train Models") { store.startTraining() } }
+        } else { NeedsData() }
     }
 }
 private enum Plot: String, CaseIterable, Identifiable {
     case actual = "Actual and predicted", residuals = "Residuals", errors = "Error distribution", cooks = "Influential rows (Cook's distance)"
     case roc = "ROC curve", pr = "Precision and recall", threshold = "Decision threshold", confusion = "Confusion matrix", report = "Class report", calibration = "Calibration", boundary = "Decision boundary", radviz = "Feature pull (RadViz)"
-    case learning = "Learning curve", validation = "Validation curve", elimination = "Feature elimination", pca = "Data map (PCA)", tsne = "Data map (t-SNE)"
+    case learning = "Learning curve", validation = "Validation curve", elimination = "Feature elimination"
     var id: String { rawValue }
-    static let regression: [Plot] = [.actual, .residuals, .errors, .cooks, .learning, .validation, .elimination, .pca, .tsne]
-    static let classification: [Plot] = [.confusion, .report, .roc, .pr, .threshold, .calibration, .boundary, .radviz, .learning, .validation, .elimination, .pca, .tsne]
+    static let regression: [Plot] = [.actual, .residuals, .errors, .cooks, .learning, .validation, .elimination]
+    static let classification: [Plot] = [.confusion, .report, .roc, .pr, .threshold, .calibration, .boundary, .radviz, .learning, .validation, .elimination]
     var note: String {
         switch self {
-        case .actual: return "Holdout rows close to the dashed line were predicted well."
+        case .actual: return "Test rows close to the dashed line were predicted well."
         case .residuals: return "Errors should scatter evenly around zero."
-        case .errors: return "How far holdout predictions were from the truth."
+        case .errors: return "How far test predictions were from the truth."
         case .cooks: return "Rows with tall values pull a linear fit strongly and deserve a check."
         case .roc: return "Curves nearer the top left separate the classes better."
         case .pr: return "Most useful when the class you care about is rare."
         case .threshold: return "What changes as you demand more certainty before saying yes."
         case .confusion: return "Blue cells are right, red ones are mistakes. Percentages are shares of the actual class."
-        case .report: return "Scores for each class on holdout rows."
+        case .report: return "Scores for each class on test rows."
         case .calibration: return "On the dashed line, a 70% prediction is right 70% of the time."
         case .boundary: return "The same model refitted on two principal components, so it is a sketch and not the exact model."
         case .radviz: return "Each feature pulls rows toward its place on the circle."
         case .learning: return "If the validation line is still improving at the right, more data should help."
         case .validation: return "How one setting changes the score. A wide gap between lines means overfitting."
         case .elimination: return "The score as the weakest features are removed."
-        case .pca, .tsne: return "Rows that are alike appear close together."
         }
     }
 }
@@ -87,7 +86,6 @@ extension Plot {
         case .learning: return "graduationcap"
         case .validation: return "slider.horizontal.3"
         case .elimination: return "line.3.horizontal.decrease"
-        case .pca, .tsne: return "map"
         }
     }
 }
@@ -121,7 +119,7 @@ private struct AnalyzeBody: View {
         }
     }
     private var scores: some View {
-        HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "Holdout \(k.id)", value: number(m.model.testScores[k.id]), detail: m.cv.map { "CV \(short($0.mean[k.id])) ± \(short($0.std[k.id], 2))" }) } }.fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "\(k.id) on test rows", value: number(m.model.testScores[k.id]), detail: m.cv.map { "Folds: \(short($0.mean[k.id])) ± \(short($0.std[k.id], 2))" }) } }.fixedSize(horizontal: false, vertical: true)
     }
 }
 private struct PlotView: View {
@@ -151,8 +149,6 @@ private struct PlotView: View {
         case .learning: Computed(key: "learn", work: { try Diagnostics.learningCurve(e, m.recipe, metric) }) { PointChart(points: $0, x: "Training rows", y: metric.id, height: Self.height) }
         case .validation: validation
         case .elimination: elimination
-        case .pca: Computed(key: "pca", work: { Diagnostics.pcaMap(e.XtrainRaw, groups) }) { PointChart(points: $0, style: .scatter, x: "Component 1", y: "Component 2", height: Self.height) }
-        case .tsne: Computed(key: "tsne", work: { Diagnostics.tsneMap(e.XtrainRaw, groups) }) { PointChart(points: $0, style: .scatter, x: "Dimension 1", y: "Dimension 2", height: Self.height) }
         }
     }
     private var fit: some View {
@@ -350,7 +346,7 @@ private struct ExplainPanel: View {
             }.onChange(of: store.demoTab) { if (10..<14).contains(store.demoTab) { kind = View_.allCases[store.demoTab - 10] } }
         }
         Card("Why one row got its prediction") {
-            Stepper(value: $row, in: 0...max(0, e.Xtest.rows - 1)) { Text("Holdout row \(row + 1) of \(e.Xtest.rows)") }.fixedSize()
+            Stepper(value: $row, in: 0...max(0, e.Xtest.rows - 1)) { Text("Test row \(row + 1) of \(e.Xtest.rows)") }.fixedSize()
             Computed(key: "one\(output)-\(row)", work: { Explainer.shap(m, e.Xtest.selectRows([row]), background: e.XtrainRaw, output: output, permutations: 40) }) { s in
                 let v = s.ranking.prefix(top), shown = v.reduce(0) { $0 + s.values[0, $1.feature] }, total = s.values.row(0).reduce(0, +)
                 Text("Average \(number(s.base)), this row \(number(s.base + total)) (\(s.unit)). Actual: \(e.objective.isClassification ? e.classes[Int(e.yTest[row])] : number(e.yTest[row])).").font(.callout)
@@ -441,7 +437,7 @@ struct ClusterAnalyzeScreen: View {
                 .toolbar { ToolbarItem(placement: .primaryAction) { Button { store.section = .predict } label: { Label("Assign New Rows", systemImage: "sparkles").labelStyle(.titleAndIcon) }.help("Find the cluster of new rows") } }
                 .onChange(of: store.demoTab) { if (100..<106).contains(store.demoTab) { kind = View_.allCases[store.demoTab - 100] } }
             } else { EmptyPrompt(title: "Find clusters first", text: "Choose a method in Train.", icon: "cpu", action: "Go to Train") { store.section = .train } }
-        } else { NeedsSetup() }
+        } else { NeedsSetup().onAppear { store.prepareQuietly() } }
     }
     private var note: String {
         switch kind {

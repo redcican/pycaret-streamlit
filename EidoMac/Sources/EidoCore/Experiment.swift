@@ -204,7 +204,8 @@ public final class Experiment: @unchecked Sendable {
         let ok = (0..<table.rowCount).filter { col.string($0) != nil }
         guard ok.count >= 10 else { throw EidoError("At least 10 rows with a known target are needed.") }
         self.target = target; self.config = config
-        features = table.dropping([target]).select(rows: ok)
+        let inputs = table.dropping([target])
+        features = ok.count == table.rowCount ? inputs : inputs.select(rows: ok)
         if classification {
             let s = ok.map { col.string($0)! }
             let levels = Array(Set(s)).sorted { a, b in if let x = Double(a), let y = Double(b) { return x < y }; return a < b }
@@ -250,7 +251,8 @@ public final class Experiment: @unchecked Sendable {
         scaler = try TargetScaler.fit(yt, o.isClassification ? .none : config.targetTransform)
         let fitted = try Experiment.prepare(features, tr, yy, o, config, scaler)
         prep = fitted.0; Xtrain = fitted.1; zTrain = fitted.2; trainGroups = fitted.3
-        XtrainRaw = try prep.transform(features.select(rows: tr))
+        // Without dropped or invented rows these are the training rows as they are, so they need no second copy.
+        XtrainRaw = config.removeOutliers || config.fixImbalance ? try prep.transform(features.select(rows: tr)) : Xtrain
         Xtest = try prep.transform(features.select(rows: testRows))
     }
 
@@ -338,7 +340,11 @@ public final class Experiment: @unchecked Sendable {
 
     /// Folds and repeats used when no fold count is asked for.
     /// Group folds are not repeated: with few groups every repeat would hold the same folds.
-    public var scheme: (folds: Int, repeats: Int) { config.foldStrategy != .group && trainRows.count <= config.repeatBelow ? (5, 5) : (config.folds, 1) }
+    public var scheme: (folds: Int, repeats: Int) { config.foldStrategy != .group && trainRows.count <= config.repeatBelow ? (5, 5) : (foldCount, 1) }
+    /// Many rows make a score steady by themselves, so the automatic choice spends fewer folds on large files.
+    var foldCount: Int { config.folds > 0 ? config.folds : (trainRows.count > 100_000 ? 3 : (trainRows.count > 5000 ? 5 : 10)) }
+    /// Frees the prepared folds. They are made again when needed.
+    public func releaseFolds() { lock.lock(); foldCache = [:]; lock.unlock() }
 
     /// `fresh` scores on splits that no earlier choice has seen, which takes most of the luck out of a tuned model or a blend.
     public func crossValidate(_ r: Recipe, folds count: Int? = nil, fresh: Bool = false) throws -> CVResult {
@@ -401,9 +407,9 @@ public final class Experiment: @unchecked Sendable {
     public func tune(_ id: String, base: Params = [:], options t: TuneOptions, onTrial: (TrialRecord) -> Void) throws -> (Recipe, CVResult) {
         guard let a = Catalog.find(id, objective) else { throw EidoError("Unknown model.") }
         let start = a.defaults.merging(base) { $1 }
-        let baseline = try crossValidate(.single(id, start), folds: t.folds ?? config.folds)
+        let baseline = try crossValidate(.single(id, start), folds: t.folds ?? foldCount)
         var best: (Recipe, CVResult)?
-        let fs = try folds(t.folds ?? config.folds), first = max(1, fs.count / 3), key = t.metric.id
+        let fs = try folds(t.folds ?? foldCount), first = max(1, fs.count / 3), key = t.metric.id
         let sign = t.metric.higherIsBetter ? 1.0 : -1.0
         var history: [(u: [Double], s: Double)] = [(a.space.map { $0.toUnit(start[$0.id] ?? $0.range.lowerBound) }, sign * (baseline.mean[key] ?? .nan))]
         var partial = [Double](), rng = SeededRandom(config.seed)
@@ -529,7 +535,7 @@ public final class Experiment: @unchecked Sendable {
             let o = restore(cv.outOfFold), y = yTrain
             conf = cv.evaluated.map { objective.isClassification ? 1 - o[$0, Int(y[$0])] : abs(y[$0] - o[$0, 0]) }.sorted()
         }
-        let used = Set(p.numeric.map(\.name) + p.text.map(\.name))
+        let used = p.inputNames
         return TrainedModel(name: r.title(objective), recipe: r, objective: objective, target: target, classes: classes, prep: p, model: m, scaler: s,
                             cvScores: cv?.mean ?? from?.cvScores ?? [:], testScores: test, nonconformity: conf,
                             fields: features.columns.filter { used.contains($0.name) }.map(InputField.init), finalized: finalized, created: Date())
@@ -544,12 +550,20 @@ public struct InputField: Codable, Sendable, Identifiable {
     public let low: Double, high: Double
     public let wholeNumbers: Bool
     public let options: [String]
+    public var isDate: Bool? = nil      // optional, so that older models still open
     public var id: String { name }
     init(_ c: Column) {
         name = c.name; isNumeric = c.isNumeric
         let v = c.isNumeric ? c.numbers.filter { !$0.isNaN }.sorted() : []
         typical = v.isEmpty ? 0 : Stats.quantile(sorted: v, 0.5); low = v.first ?? 0; high = v.last ?? 0
         wholeNumbers = !v.isEmpty && v.allSatisfy { $0 == $0.rounded() }
+        if Dates.style(c) != nil { isDate = true; 
+            // A spread of real dates, so that inverse design has something to choose from.
+            let all = c.strings.compactMap { $0 }, step = max(1, all.count / 500)
+            var seen = Set<String>()
+            options = stride(from: 0, to: all.count, by: step).map { all[$0] }.filter { seen.insert($0).inserted }
+            return
+        }
         options = c.isNumeric ? [] : Array(Dictionary(grouping: c.strings.compactMap { $0 }) { $0 }.sorted { $0.value.count > $1.value.count }.prefix(500).map(\.key))
     }
 }
@@ -651,7 +665,7 @@ public final class ClusterStudy: @unchecked Sendable {
     }
     public func fit(_ id: String, k: Int) throws -> TrainedClusters {
         let m = try Clusterers.fit(id, X, k: k, seed: config.seed)
-        let used = Set(prep.numeric.map(\.name) + prep.text.map(\.name))
+        let used = prep.inputNames
         return TrainedClusters(name: ClusterAlgorithm.all.first { $0.id == id }?.name ?? id, model: m, prep: prep, scores: scores(m),
                                fields: table.columns.filter { used.contains($0.name) }.map(InputField.init), created: Date())
     }

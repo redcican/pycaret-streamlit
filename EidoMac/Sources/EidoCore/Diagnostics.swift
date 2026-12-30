@@ -35,7 +35,7 @@ public enum Diagnostics {
     /// Actual and predicted values, or residuals, of random training and holdout rows.
     public static func fitted(_ e: Experiment, _ m: TrainedModel, residuals: Bool) -> [CurvePoint] {
         var b = PointBuilder()
-        for (X, y, name) in [(e.XtrainRaw, e.yTrain, "Training"), (e.Xtest, e.yTest, "Holdout")] {
+        for (X, y, name) in [(e.XtrainRaw, e.yTrain, "Training"), (e.Xtest, e.yTest, "Test")] {
             let idx = sample(X.rows, shownRows), p = m.output(X.selectRows(idx)).data
             for (q, i) in idx.enumerated() { b.add(residuals ? p[q] : y[i], residuals ? y[i] - p[q] : p[q], name) }
         }
@@ -118,7 +118,7 @@ public enum Diagnostics {
 
     public static func learningCurve(_ e: Experiment, _ r: Recipe, _ m: Metric) throws -> [CurvePoint] {
         var b = PointBuilder()
-        let fs = try e.folds(min(5, e.config.folds)), y = e.yTrain
+        let fs = try e.folds(min(5, e.scheme.folds)), y = e.yTrain
         for share in [0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0] {
             if Task.isCancelled { break }
             let parts = parallelMap(fs.count) { q -> (Double, Double, Int)? in
@@ -141,7 +141,7 @@ public enum Diagnostics {
     }
     public static func validationCurve(_ e: Experiment, _ id: String, _ base: Params, _ spec: ParamSpec, _ m: Metric) throws -> [CurvePoint] {
         var b = PointBuilder()
-        let fs = try e.folds(min(5, e.config.folds)), y = e.yTrain
+        let fs = try e.folds(min(5, e.scheme.folds)), y = e.yTrain
         var seen = Set<Double>()
         for q in 0..<8 {
             if Task.isCancelled { break }
@@ -166,8 +166,8 @@ public enum Diagnostics {
     /// subset inside every fold, and folds follow the experiment's own strategy.
     public static func featureElimination(_ e: Experiment, _ r: Recipe, _ m: Metric) throws -> (curve: [CurvePoint], order: [String]) {
         var b = PointBuilder()
-        let o = e.objective, y = e.yTrain, fs = try e.folds(min(5, e.config.folds)), key = o.isClassification ? "LogLoss" : "MSE"
-        let used = Set(e.prep.numeric.map(\.name) + e.prep.text.map(\.name)), all = e.features.names.filter { used.contains($0) }
+        let o = e.objective, y = e.yTrain, fs = try e.folds(min(5, e.scheme.folds)), key = o.isClassification ? "LogLoss" : "MSE"
+        let used = e.prep.inputNames, all = e.features.names.filter { used.contains($0) }
         var active = all, dropped = [String]()
         while !active.isEmpty {
             if Task.isCancelled { break }
@@ -386,7 +386,7 @@ public struct DataProfile: Sendable {
         guard c.isNumeric else {
             let counts = Dictionary(grouping: c.strings.compactMap { $0 }) { $0 }.mapValues(\.count).sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
             if counts.count == 1 { notes.append("Only one value") }
-            if counts.count > 50 { notes.append(counts.count == n - miss ? "Every value is different, probably an ID" : "Many categories") }
+            if Dates.style(c) != nil { notes.append("Dates") } else if counts.count > 50 { notes.append(counts.count == n - miss ? "Every value is different, probably an ID" : "Many categories") }
             for (i, e) in counts.prefix(10).enumerated() { bins.append(.init(id: i, label: e.key, low: 0, high: 0, count: e.value)) }
             return ColumnProfile(name: c.name, isNumeric: false, count: n, missing: miss, distinct: counts.count, mean: .nan, std: .nan, min: .nan, q1: .nan, median: .nan, q3: .nan, max: .nan, skewness: .nan, zeros: 0, outliers: 0, bins: bins, notes: notes)
         }

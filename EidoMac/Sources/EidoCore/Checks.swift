@@ -77,12 +77,12 @@ public enum DataChecks {
             }
             if let order = a.last, order.name == nil, order.score >= 0.15, !sorted(t[target]!, classification) {
                 out.append(.init(kind: .rowOrder, column: nil, title: "The order of the rows predicts \(target)",
-                                 detail: "\(target) drifts through the file, so neighbouring rows are alike. If rows come in batches, choose Group validation in Prepare."))
+                                 detail: "\(target) drifts through the file, so neighbouring rows are alike. If a column names the batch, choose it under “Keep rows together by” in Prepare."))
             }
         }
         if p.duplicates > 0 {
             out.append(.init(kind: .duplicates, column: nil, title: p.duplicates == 1 ? "1 row is an exact copy" : "\(p.duplicates.formatted()) rows are exact copies",
-                             detail: "Copies can land in both the training and the holdout rows, where the model has already seen the answer."))
+                             detail: "Copies can land in both the training and the test rows, where the model has already seen the answer."))
         }
         for c in shown where c.isNumeric {
             let v = t[c.name]!.numbers.filter { !$0.isNaN }, reach = 3 * max(c.q3 - c.q1, 1e-12)
@@ -122,7 +122,7 @@ public enum Trust {
         func n(_ v: Double) -> String { String(format: "%.3g", v) }
         // One holdout split can be lucky on a small file, so cross validation decides when there is one.
         let across = cv.flatMap { $0.folds.count > 1 ? $0.mean : nil }, guess = across == nil ? nil : try? e.baseline().mean
-        let mine = guess == nil ? m.testScores : across!, base = guess ?? e.baselineHoldout, place = guess == nil ? "on holdout rows" : "across the folds"
+        let mine = guess == nil ? m.testScores : across!, base = guess ?? e.baselineHoldout, place = guess == nil ? "on test rows" : "across the folds"
         let cls = e.objective.isClassification, main = Metric.all(for: e.objective)[0]
         if cls {
             let a = mine["LogLoss"] ?? .nan, b = base["LogLoss"] ?? .nan, x = mine["Accuracy"] ?? .nan, y = base["Accuracy"] ?? .nan
@@ -135,8 +135,8 @@ public enum Trust {
         }
         if let cv, cv.folds.count > 1, let mean = cv.mean[main.id], let sd = cv.std[main.id], let test = m.testScores[main.id] {
             let worse = main.higherIsBetter ? mean - test : test - mean
-            out.append(worse <= 2 * max(sd, 1e-12) ? .init(level: .good, title: "Holds up on new rows", detail: "Holdout \(main.id) is \(n(test)). Cross validation gave \(n(mean)) ± \(n(sd)).")
-                       : .init(level: .check, title: "Weaker on new rows than expected", detail: "Holdout \(main.id) is \(n(test)), below the \(n(mean)) ± \(n(sd)) from cross validation."))
+            out.append(worse <= 2 * max(sd, 1e-12) ? .init(level: .good, title: "Holds up on new rows", detail: "On the test rows \(main.id) is \(n(test)). Cross validation gave \(n(mean)) ± \(n(sd)).")
+                       : .init(level: .check, title: "Weaker on new rows than expected", detail: "On the test rows \(main.id) is \(n(test)), worse than the \(n(mean)) ± \(n(sd)) from cross validation."))
         } else { out.append(.init(level: .check, title: "Not cross-validated", detail: "Its score rests on one split. Train it with cross validation to see how much luck is involved.")) }
         let leaks = checks.filter { $0.kind != .hiddenMissing }
         out.append(leaks.isEmpty ? .init(level: .good, title: "No warning signs in the data", detail: "No column gives the answer away, and there are no copied rows.")

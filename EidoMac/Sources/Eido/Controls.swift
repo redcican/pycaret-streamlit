@@ -59,6 +59,7 @@ struct TileStyle: ButtonStyle {
 /// A task or option shown as an icon, a name and one line of explanation.
 struct ChoiceTile: View {
     let title: String, text: String, icon: String, selected: Bool
+    var disabled = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
@@ -67,7 +68,7 @@ struct ChoiceTile: View {
                 VStack(alignment: .leading, spacing: 2) { Text(title).font(.callout.weight(.semibold)); Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 Spacer(minLength: 0)
             }.padding(11).frame(maxWidth: .infinity, minHeight: 58, maxHeight: .infinity, alignment: .leading)
-        }.buttonStyle(TileStyle(selected: selected)).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(TileStyle(selected: selected)).disabled(disabled).opacity(disabled ? 0.45 : 1).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 /// Segmented control with an icon and a name on every segment. The system one shows only one of the two.
@@ -184,7 +185,7 @@ struct ChecksPanel: View {
                             VStack(alignment: .leading, spacing: 2) { Text(c.title).font(.callout.weight(.medium)); Text(c.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
                             Spacer()
                             if let n = c.column, c.kind != .hiddenMissing { Button("Ignore Column", systemImage: "eye.slash") { store.config.ignored.insert(n) }.help("Leave \(n) out of every model") }
-                            if c.kind == .rowOrder { Button("Set Up Groups", systemImage: "rectangle.3.group") { store.section = .prepare }.help("Choose Group cross validation in Prepare") }
+                            if c.kind == .rowOrder { Button("Keep Groups Together", systemImage: "rectangle.3.group") { store.section = .prepare }.help("In Prepare, choose the column that names the batch or group") }
                         }.padding(.vertical, 8)
                     }
                 }
@@ -208,7 +209,7 @@ struct TrustPanel: View {
     @Environment(Store.self) private var store
     let e: Experiment, m: ModelEntry
     var body: some View {
-        let points = Trust.review(m.model, cv: m.cv, in: e, checks: store.checks)
+        let points = Trust.review(m.model, cv: m.cv, in: e, checks: m.checks ?? store.checks)
         let worst = points.map(\.level.rawValue).max() ?? 0
         Card {
             HStack(spacing: 14) {

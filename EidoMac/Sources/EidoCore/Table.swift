@@ -77,38 +77,26 @@ public struct Table: Sendable, Equatable {
             if c == UInt8(ascii: "\"") { inside.toggle() } else if !inside { if c == 10 || c == 13 { break }; seen[c, default: 0] += 1 }
         }
         let delim = delimiter ?? [UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "\t")].max { seen[$0, default: 0] < seen[$1, default: 0] }!
-        var rows = [[String]](), row = [String](), field = [UInt8](), quoted = false, i = 0
-        let q = UInt8(ascii: "\"")
-        func endField() { row.append(String(decoding: field, as: UTF8.self)); field.removeAll(keepingCapacity: true) }
-        func endRow() { endField(); if !(row.count == 1 && row[0].isEmpty) { rows.append(row) }; row = [] }
-        while i < bytes.count {
-            let c = bytes[i]
-            if quoted {
-                if c == q { if i + 1 < bytes.count && bytes[i + 1] == q { field.append(q); i += 1 } else { quoted = false } } else { field.append(c) }
-            } else if c == q && field.isEmpty { quoted = true }
-            else if c == delim { endField() }
-            else if c == 10 { endRow() }
-            else if c == 13 { if i + 1 >= bytes.count || bytes[i + 1] != 10 { endRow() } }
-            else { field.append(c) }
-            i += 1
-        }
-        if !field.isEmpty || !row.isEmpty { endRow() }
-        return try fromRows(rows, decimalComma: delim == UInt8(ascii: ";"))
+        return try Fields(bytes, delim).table(decimalComma: delim == UInt8(ascii: ";"))
     }
 
     static let missingMarks: Set<String> = ["", "NA", "N/A", "NaN", "nan", "null", "NULL", "None", "#N/A", "-nan", "<NA>"]
 
-    public static func fromRows(_ rows: [[String]], decimalComma: Bool = false) throws -> Table {
-        guard let header = rows.first, rows.count > 1 else { throw EidoError("The file needs a header row and at least one row of data.") }
-        let width = header.count
+    /// Column names as shown: trimmed, never empty and never twice.
+    static func unique(_ header: [String]) -> [String] {
         var used = Set<String>()
-        let names = (0..<width).map { j -> String in
-            let base = header[j].trimmingCharacters(in: .whitespaces)
+        return header.enumerated().map { j, h in
+            let base = h.trimmingCharacters(in: .whitespaces)
             var name = base.isEmpty ? "Column \(j + 1)" : base, k = 1
             while used.contains(name) { name = "\(base).\(k)"; k += 1 }
             used.insert(name)
             return name
         }
+    }
+
+    public static func fromRows(_ rows: [[String]], decimalComma: Bool = false) throws -> Table {
+        guard let header = rows.first, rows.count > 1 else { throw EidoError("The file needs a header row and at least one row of data.") }
+        let width = header.count, names = unique(header)
         let columns = parallelMap(width) { j -> Column in
             var nums = [Double](), ok = true
             nums.reserveCapacity(rows.count - 1)
@@ -132,7 +120,15 @@ public struct Table: Sendable, Equatable {
     public func csv() -> Data {
         func esc(_ s: String) -> String { s.contains { ",\"\n\r".contains($0) } ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s }
         var out = names.map(esc).joined(separator: ",") + "\n"
-        for i in 0..<rowCount { out += columns.map { esc($0.string(i) ?? "") }.joined(separator: ",") + "\n" }
+        let n = rowCount, block = 4096
+        out += parallelMap((n + block - 1) / block) { q -> String in
+            var part = ""
+            for i in (q * block)..<min(n, (q + 1) * block) {
+                for (k, c) in columns.enumerated() { if k > 0 { part += "," }; part += esc(c.string(i) ?? "") }
+                part += "\n"
+            }
+            return part
+        }.joined()
         return Data(out.utf8)
     }
     public func write(to url: URL) throws {

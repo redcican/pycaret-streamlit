@@ -23,14 +23,13 @@ struct DataScreen: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private var loaded: some View {
-        @Bindable var store = store
         let t = store.table!
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) { ForEach(Store.TaskKind.allCases) { k in ChoiceTile(title: k.rawValue, text: k.hint, icon: k.icon, selected: store.task == k) { store.task = k } } }.fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) { ForEach(Store.TaskKind.allCases) { k in ChoiceTile(title: k.rawValue, text: k.hint, icon: k.icon, selected: store.task == k, disabled: !store.allows(k)) { store.choose(task: k) }.help(store.allows(k) ? k.hint : "\(store.target) holds text, and regression needs a number") } }.fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 18) {
                     if store.task != .clustering {
-                        Picker(selection: $store.target) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "textformat").tag(n) } } label: { Label("Predict", systemImage: "scope") }.fixedSize()
+                        Picker(selection: Binding(get: { store.target }, set: { n in DispatchQueue.main.async { store.choose(target: n) } })) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "textformat").tag(n) } } label: { Label("Predict", systemImage: "scope") }.fixedSize()
                     }
                     if let p = store.profile {
                         fact("tablecells", "\(p.rows.formatted()) rows, \(p.columns.count) columns")
@@ -48,7 +47,8 @@ struct DataScreen: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { store.section = .explore } label: { Label("Explore", systemImage: "chart.bar.xaxis").labelStyle(.titleAndIcon) }.help("Look at every column")
-                RunButton(title: "Prepare", icon: "wand.and.stars") { store.section = .prepare; if !store.isDone(.prepare) { store.prepare() } }
+                PrepareButton()
+                TrainButton()
             }
         }
     }
@@ -83,7 +83,7 @@ struct ExploreScreen: View {
                             .contextMenu {
                                 if store.config.ignored.contains(c.name) { Button("Use Column", systemImage: "eye") { store.config.ignored.remove(c.name) } }
                                 else if c.name != store.target || store.task == .clustering { Button("Ignore Column", systemImage: "eye.slash") { store.config.ignored.insert(c.name) } }
-                                if store.task != .clustering && c.name != store.target { Button("Predict This Column", systemImage: "scope") { store.target = c.name } }
+                                if store.task != .clustering && c.name != store.target { Button("Predict This Column", systemImage: "scope") { store.choose(target: c.name) } }
                             }
                         }
                     }
@@ -112,7 +112,7 @@ struct ExploreScreen: View {
                 default: break
                 }
             }
-            .toolbar { ToolbarItem(placement: .primaryAction) { RunButton(title: "Prepare", icon: "wand.and.stars") { store.section = .prepare; if !store.isDone(.prepare) { store.prepare() } } } }
+            .toolbar { ToolbarItemGroup(placement: .primaryAction) { PrepareButton(); TrainButton() } }
         } else { NeedsData() }
     }
     private func detail(_ c: ColumnProfile) -> some View {
@@ -139,125 +139,170 @@ struct ExploreScreen: View {
         }
     }
 }
+private struct PrepareButton: View {
+    @Environment(Store.self) private var store
+    var body: some View { Button { store.section = .prepare } label: { Label("Prepare", systemImage: Store.Section.prepare.icon).labelStyle(.titleAndIcon) }.help("Change how the data is cleaned and tested. The recommended settings suit most files") }
+}
+/// The shortest way from data to models. Preparation runs by itself.
+private struct TrainButton: View {
+    @Environment(Store.self) private var store
+    var body: some View { RunButton(title: store.task == .clustering ? "Find Clusters" : "Train Models", icon: "arrow.right") { store.startTraining() } }
+}
 struct NeedsData: View {
     @Environment(Store.self) private var store
     var body: some View { EmptyPrompt(title: "No data yet", text: "Open a CSV or Excel file to begin.", icon: "tablecells", action: "Open Data…") { store.openData() } }
 }
+/// Preparation needs no decision, so it starts by itself when its result is needed.
 struct NeedsSetup: View {
     @Environment(Store.self) private var store
     var body: some View {
-        if store.table == nil { NeedsData() } else { EmptyPrompt(title: "Prepare the data first", text: "The recommended settings work for most files.", icon: "slider.horizontal.3", action: "Prepare Now") { store.prepare() } }
+        if store.table == nil { NeedsData() }
+        else if store.busy != nil { ContentUnavailableView { Label("Preparing the data", systemImage: "wand.and.stars") } description: { Text("This uses the settings in Prepare.") } }
+        else { EmptyPrompt(title: "The data is not prepared yet", text: "Prepare holds the settings. The recommended ones suit most files.", icon: "slider.horizontal.3", action: "Prepare Now") { store.prepare() } }
     }
 }
 
 struct PrepareScreen: View {
     @Environment(Store.self) private var store
+    @State private var open = Set<String>()
+    @State private var showing = false
+    private static let plain = PrepConfig()
     var body: some View {
         if let t = store.table {
             VStack(spacing: 0) {
-                Form { general(t); cleaning(t); features(t); selection; if store.task != .clustering { unsupervised } }.formStyle(.grouped)
+                Form { main(t); if store.task != .clustering { validation }; if t.columns.contains(where: { !$0.isNumeric }) { categories }; scaling; features; fewer; if store.task != .clustering { extras } }.formStyle(.grouped)
                 Divider()
-                HStack {
-                    if let s = summary { Label(s, systemImage: "checkmark.circle.fill").symbolRenderingMode(.multicolor) } else { Label("Defaults suit most files. Change only what you need.", systemImage: "lightbulb").foregroundStyle(.secondary) }
-                    Spacer()
-                }.padding(.horizontal, 14).frame(height: 34).background(.bar)
+                HStack { status; Spacer() }.padding(.horizontal, 14).frame(height: 34).background(.bar)
             }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button { store.resetConfig() } label: { Label("Reset", systemImage: "arrow.counterclockwise") }.help("Back to the recommended settings").disabled(store.busy != nil)
-                    Button { showing = true } label: { Label("View Result", systemImage: "eye") }.help("Look at the prepared data").disabled(summary == nil)
-                    if summary == nil { RunButton(title: "Prepare Data", icon: "wand.and.stars") { store.prepare() } }
-                    else { RunButton(title: "Train Models", icon: "arrow.right") { store.section = .train } }
+                    Button { store.resetConfig() } label: { Label("Reset", systemImage: "arrow.counterclockwise") }.help("Back to the recommended settings. Ignored columns stay ignored").disabled(store.busy != nil)
+                    Button { store.whenPrepared { showing = true } } label: { Label("Preview", systemImage: "eye") }.help("Look at the data as the models will see it").disabled(store.busy != nil)
+                    RunButton(title: store.task == .clustering ? "Find Clusters" : "Train Models", icon: "arrow.right") { store.startTraining() }
                 }
             }
             .sheet(isPresented: $showing) { PreparedSheet() }
         } else { NeedsData() }
     }
-    @State private var showing = false
+    @ViewBuilder private var status: some View {
+        if store.isPrepared, let s = summary { Label(s, systemImage: "checkmark.circle.fill").symbolRenderingMode(.multicolor) }
+        else if store.stale { Label("Settings changed. The next training run uses them, and models you already trained stay.", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.secondary) }
+        else { Label("Nothing here is required. The recommended settings suit most files.", systemImage: "lightbulb").foregroundStyle(.secondary) }
+    }
     private var summary: String? {
-        if let e = store.experiment { return "\(e.Xtrain.rows.formatted()) training rows, \(e.testRows.count.formatted()) holdout rows, \(e.Xtrain.cols) features" }
+        if let e = store.experiment { return "\(e.Xtrain.rows.formatted()) training rows, \(e.testRows.count.formatted()) test rows, \(e.Xtrain.cols) features" }
         if let s = store.study { return "\(s.X.rows.formatted()) rows, \(s.X.cols) features" }
         return nil
     }
     private var inputs: [String] { store.table!.names.filter { store.task == .clustering || $0 != store.target } }
     private var numeric: [String] { inputs.filter { store.table![$0]!.isNumeric && !store.config.ignored.contains($0) } }
+    private func list(_ key: WritableKeyPath<PrepConfig, [String]>) -> Binding<Set<String>> { Binding(get: { Set(store.config[keyPath: key]) }, set: { store.config[keyPath: key] = $0.sorted() }) }
 
-    @ViewBuilder private func general(_ t: EidoCore.Table) -> some View {
+    /// What most people may want to change stays open.
+    @ViewBuilder private func main(_ t: EidoCore.Table) -> some View {
         @Bindable var store = store
         SwiftUI.Section {
-            MultiPicker(label: "Columns to ignore", options: inputs, selection: $store.config.ignored)
+            MultiPicker(label: "Columns to ignore", options: inputs, selection: $store.config.ignored, none: "None")
             if store.task != .clustering {
-                LabeledContent("Training share") { HStack { Slider(value: $store.config.trainShare, in: 0.5...0.95, step: 0.05).frame(width: 180); Text(store.config.trainShare.formatted(.percent)).monospacedDigit().frame(width: 44) } }
-                if store.task == .classification { Toggle("Keep class shares equal in the holdout split", isOn: $store.config.stratifySplit) }
-                EnumPicker(label: "Cross validation", selection: $store.config.foldStrategy)
-                if store.config.foldStrategy == .group {
-                    Picker("Group column", selection: $store.config.groupColumn) { Text("Choose…").tag(String?.none); ForEach(inputs, id: \.self) { Text($0).tag(Optional($0)) } }
-                }
-                if store.config.foldStrategy != .group {
-                    Toggle("Repeat the folds on small files", isOn: Binding(get: { store.config.repeatBelow > 0 }, set: { store.config.repeatBelow = $0 ? 500 : 0 })).help("With at most 500 training rows, scores average 5 folds repeated 5 times. That is slower but much steadier.")
-                }
-                IntRow(label: "Folds", value: $store.config.folds, range: 2...20)
+                ShareRow(label: "Rows kept aside for the final test", value: Binding(get: { 1 - store.config.trainShare }, set: { store.config.trainShare = ((1 - $0) * 100).rounded() / 100 }), range: 0.05...0.5)
+                Picker("Keep rows together by", selection: Binding(get: { store.config.foldStrategy == .group ? store.config.groupColumn : nil }, set: { group($0) })) {
+                    Text("Nothing, rows are independent").tag(String?.none)
+                    ForEach(inputs, id: \.self) { Text($0).tag(Optional($0)) }
+                }.help("For rows that belong together, such as several measurements of one person or batch. Models are then tested on groups they have never seen")
+            }
+            EnumPicker(label: "Fill missing numbers with", selection: $store.config.numericImputation)
+            if store.task == .classification { Toggle("Balance the classes (SMOTE)", isOn: $store.config.fixImbalance).help("Invents training rows for the rarer classes. Test rows stay as they are") }
+        } header: { Label("Basics", systemImage: "checkmark.shield") }
+    }
+    private func group(_ name: String?) {
+        store.config.groupColumn = name
+        store.config.foldStrategy = name != nil ? .group : (store.task == .classification ? .stratified : .kfold)
+    }
+    /// A closed group of rarer settings that says how many of them were changed.
+    private func part<C: View>(_ title: String, _ icon: String, changed: [Bool], @ViewBuilder _ content: () -> C) -> some View {
+        let n = changed.filter { $0 }.count
+        return SwiftUI.Section {
+            DisclosureGroup(isExpanded: Binding(get: { open.contains(title) }, set: { if $0 { open.insert(title) } else { open.remove(title) } })) { content() } label: {
+                HStack { Label(title, systemImage: icon); Spacer(); if n > 0 { Tag(text: "\(n) changed", color: .accentColor) } }
+                    .contentShape(Rectangle()).onTapGesture { if open.contains(title) { open.remove(title) } else { open.insert(title) } }
+            }
+        }
+    }
+    private var validation: some View {
+        @Bindable var store = store
+        let c = store.config, d = Store.defaults
+        return part("Validation", "checkmark.seal", changed: [c.folds != d.folds, c.repeatBelow != d.repeatBelow, c.seed != d.seed]) {
+            Picker("Cross-validation folds", selection: $store.config.folds) { Text("Automatic").tag(0); ForEach([3, 5, 10, 20], id: \.self) { Text("\($0)").tag($0) } }.help("Automatic takes 10 folds, 5 above 5,000 training rows and 3 above 100,000")
+            if c.foldStrategy != .group {
+                if store.task == .regression { Toggle("Spread low and high targets evenly over the folds", isOn: Binding(get: { store.config.foldStrategy == .stratified }, set: { store.config.foldStrategy = $0 ? .stratified : .kfold })) }
+                Toggle("Repeat the folds on small files", isOn: Binding(get: { store.config.repeatBelow > 0 }, set: { store.config.repeatBelow = $0 ? 500 : 0 })).help("With at most 500 training rows, scores average 5 folds repeated 5 times. That is slower but much steadier.")
             }
             IntRow(label: "Random seed", value: $store.config.seed, range: 0...9999)
-        } header: { Label("Columns and validation", systemImage: "checkmark.shield") }
+        }
     }
-    @ViewBuilder private func cleaning(_ t: EidoCore.Table) -> some View {
+    private var categories: some View {
         @Bindable var store = store
-        SwiftUI.Section {
-            EnumPicker(label: "Missing numbers", selection: $store.config.numericImputation)
+        let c = store.config, d = Self.plain
+        return part("Categories", "textformat", changed: [c.categoricalImputation != d.categoricalImputation, c.unknownLevels != d.unknownLevels, c.combineRare, c.ignoreLowVariance]) {
+            EnumPicker(label: "Fill missing categories with", selection: $store.config.categoricalImputation)
+            EnumPicker(label: "Treat unseen categories as", selection: $store.config.unknownLevels)
+            Toggle("Combine rare categories", isOn: $store.config.combineRare)
+            if c.combineRare { ShareRow(label: "Rare means below this share", value: $store.config.rareThreshold, range: 0.01...0.3, step: 0.01) }
+            Toggle("Drop columns that almost always hold the same category", isOn: $store.config.ignoreLowVariance)
+        }
+    }
+    private var scaling: some View {
+        @Bindable var store = store
+        let c = store.config, d = Self.plain
+        return part("Numbers", "number", changed: [c.missingIndicators, c.normalization != d.normalization, c.transformation != d.transformation, store.task == .regression && c.targetTransform != d.targetTransform]) {
             Toggle("Add a column that marks missing values", isOn: $store.config.missingIndicators)
-            if t.columns.contains(where: { !$0.isNumeric }) {
-                EnumPicker(label: "Missing categories", selection: $store.config.categoricalImputation)
-                EnumPicker(label: "Treat unseen categories as", selection: $store.config.unknownLevels)
-                Toggle("Combine rare categories", isOn: $store.config.combineRare)
-                if store.config.combineRare { NumberRow(label: "Rare means below this share", value: $store.config.rareThreshold) }
-                Toggle("Drop categories that almost never vary", isOn: $store.config.ignoreLowVariance)
-            }
-            EnumPicker(label: "Normalization", selection: $store.config.normalization)
+            EnumPicker(label: "Scale", selection: $store.config.normalization).help("Models that need scaled numbers already scale them, so this rarely changes a score")
             EnumPicker(label: "Make distributions more even", selection: $store.config.transformation)
-            if store.task == .regression { EnumPicker(label: "Transform the target", selection: $store.config.targetTransform) }
-            if store.task == .classification { Toggle("Balance the classes (SMOTE)", isOn: $store.config.fixImbalance) }
-        } header: { Label("Cleaning and scaling", systemImage: "bubbles.and.sparkles") }
+            if store.task == .regression { EnumPicker(label: "Transform the target", selection: $store.config.targetTransform).help("Can help when most targets are small and a few are very large") }
+        }
     }
-    private func list(_ key: WritableKeyPath<PrepConfig, [String]>) -> Binding<Set<String>> { Binding(get: { Set(store.config[keyPath: key]) }, set: { store.config[keyPath: key] = $0.sorted() }) }
-    @ViewBuilder private func features(_ t: EidoCore.Table) -> some View {
+    private var features: some View {
         @Bindable var store = store
-        SwiftUI.Section {
-            if store.task != .clustering {
+        let c = store.config, guided = store.task != .clustering
+        return part("New features", "plus.square.on.square", changed: [guided && c.interactions, guided && c.ratios, guided && c.polynomial, guided && c.trigonometry, !c.groupFeatures.isEmpty, !c.binFeatures.isEmpty]) {
+            if guided {
                 Toggle("Multiply pairs of columns", isOn: $store.config.interactions)
                 Toggle("Divide pairs of columns", isOn: $store.config.ratios)
-                if store.config.interactions || store.config.ratios { NumberRow(label: "Share of pairs to keep", value: $store.config.interactionKeep) }
+                if c.interactions || c.ratios { ShareRow(label: "Pairs to keep, most useful first", value: $store.config.interactionKeep) }
                 Toggle("Polynomial combinations", isOn: $store.config.polynomial)
-                if store.config.polynomial { IntRow(label: "Degree", value: $store.config.polynomialDegree, range: 2...4) }
+                if c.polynomial { IntRow(label: "Degree", value: $store.config.polynomialDegree, range: 2...4) }
                 Toggle("Sine, cosine and tangent", isOn: $store.config.trigonometry)
-                if store.config.polynomial || store.config.trigonometry { NumberRow(label: "Share of these to keep", value: $store.config.polynomialKeep) }
+                if c.polynomial || c.trigonometry { ShareRow(label: "Of these to keep, most useful first", value: $store.config.polynomialKeep) }
             }
             MultiPicker(label: "Summarize related columns together", options: numeric, selection: list(\.groupFeatures))
             MultiPicker(label: "Split into bins", options: numeric, selection: list(\.binFeatures))
-        } header: { Label("New features", systemImage: "plus.square.on.square") }
+        }
     }
-    @ViewBuilder private var selection: some View {
+    private var fewer: some View {
         @Bindable var store = store
-        SwiftUI.Section {
-            if store.task != .clustering {
+        let c = store.config, guided = store.task != .clustering
+        return part("Fewer features", "line.3.horizontal.decrease", changed: [guided && c.selectFeatures, c.removeMulticollinear, c.removePerfectCollinear, c.pca != .none]) {
+            if guided {
                 Toggle("Keep only the most useful features", isOn: $store.config.selectFeatures)
-                if store.config.selectFeatures { NumberRow(label: "Share of importance to keep", value: $store.config.selectShare) }
+                if c.selectFeatures { ShareRow(label: "Importance to keep", value: $store.config.selectShare, range: 0.1...1) }
             }
             Toggle("Remove highly correlated features", isOn: $store.config.removeMulticollinear)
-            if store.config.removeMulticollinear { NumberRow(label: "Correlation limit", value: $store.config.multicollinearThreshold) }
-            Toggle("Remove duplicate features (correlation of 1)", isOn: $store.config.removePerfectCollinear)
-            EnumPicker(label: "Principal components", selection: $store.config.pca)
-            if store.config.pca != .none { NumberRow(label: "Variance share, or a component count", value: $store.config.pcaComponents) }
-        } header: { Label("Feature selection", systemImage: "line.3.horizontal.decrease") }
+            if c.removeMulticollinear { ShareRow(label: "Correlation limit", value: $store.config.multicollinearThreshold, range: 0.5...0.99, step: 0.01) }
+            else { Toggle("Remove exact copies of features", isOn: $store.config.removePerfectCollinear) }
+            // Incremental gives the same result as linear, so it is not offered twice.
+            Picker("Replace with principal components", selection: $store.config.pca) { ForEach([PCAMethod.none, .linear, .kernel], id: \.self) { Text($0.rawValue).tag($0) } }
+            if c.pca != .none { NumberRow(label: "Share of variance, or number of components", value: $store.config.pcaComponents) }
+        }
     }
-    @ViewBuilder private var unsupervised: some View {
+    private var extras: some View {
         @Bindable var store = store
-        SwiftUI.Section {
+        let c = store.config
+        return part("Clusters and outliers", "circle.hexagongrid", changed: [c.clusterFeature, c.removeOutliers]) {
             Toggle("Add data clusters as features", isOn: $store.config.clusterFeature)
-            if store.config.clusterFeature { IntRow(label: "Clustering iterations", value: $store.config.clusterIterations, range: 1...200) }
+            if c.clusterFeature { IntRow(label: "Clustering iterations", value: $store.config.clusterIterations, range: 1...200) }
             Toggle("Remove outliers from training rows", isOn: $store.config.removeOutliers)
-            if store.config.removeOutliers { NumberRow(label: "Share to remove", value: $store.config.outlierShare) }
-        } header: { Label("Clusters and outliers", systemImage: "circle.hexagongrid") }
+            if c.removeOutliers { ShareRow(label: "Rows to remove", value: $store.config.outlierShare, range: 0.01...0.3, step: 0.01) }
+        }
     }
 }
 private struct PreparedSheet: View {

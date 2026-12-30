@@ -15,6 +15,7 @@ public struct PrepConfig: Codable, Sendable, Equatable {
     public var stratifySplit = false
     public var foldStrategy = FoldStrategy.kfold
     public var groupColumn: String? = nil
+    /// 0 chooses by the number of rows.
     public var folds = 10
     /// Files with at most this many training rows are scored with 5 folds repeated 5 times. 0 turns it off.
     public var repeatBelow = 0
@@ -116,6 +117,7 @@ public struct Preprocessor: Codable, Sendable {
         var rare: Set<String>
         var frequency: [String: Double]     // non-empty when encoded by frequency instead of one-hot
     }
+    struct DateInput: Codable, Sendable { var name: String; var style: Dates.Style; var parts: [Dates.Part]; var fills: [Double] }
     enum Derived: Codable, Sendable { case product([Int]); case ratio(Int, Int); case power(Int, Int); case sine(Int), cosine(Int), tangent(Int) }
     enum Step: Codable, Sendable {
         case groupStats([Int])
@@ -132,10 +134,14 @@ public struct Preprocessor: Codable, Sendable {
     }
     var numeric: [NumericInput] = []
     var text: [TextInput] = []
+    var dates: [DateInput]?         // optional, so that models saved before dates were read still open
     var steps: [Step] = []
     public private(set) var featureNames: [String] = []
     /// Raw column behind each feature, or nil when several columns feed it.
     public private(set) var inputs: [String] = []
+
+    /// Raw columns that the chain reads.
+    var inputNames: Set<String> { Set(numeric.map(\.name) + text.map(\.name) + (dates ?? []).map(\.name)) }
 
     public func transform(_ t: Table) throws -> Matrix {
         var M = try numericMatrix(t)
@@ -152,7 +158,25 @@ public struct Preprocessor: Codable, Sendable {
             cols.append(v.map { $0.isNaN ? c.fill : $0 })
             if c.indicator { flags.append(v.map { $0.isNaN ? 1 : 0 }) }
         }
-        return Matrix(columns: cols + flags, rows: t.rowCount)
+        var parts = [[Double]]()
+        for d in dates ?? [] {
+            guard let col = t[d.name] else { throw EidoError("The column \"\(d.name)\" is missing.") }
+            parts += Preprocessor.split(col, d.style, d.parts).enumerated().map { q, v in v.map { $0.isNaN ? d.fills[q] : $0 } }
+        }
+        return Matrix(columns: cols + flags + parts, rows: t.rowCount)
+    }
+    /// One column of numbers for each part of a date, with NaN where the date is missing or unreadable.
+    static func split(_ c: Column, _ style: Dates.Style, _ parts: [Dates.Part]) -> [[Double]] {
+        let v = c.strings, block = 8192
+        let chunks = parallelMap((v.count + block - 1) / block) { q -> [[Double]] in
+            var out = [[Double]](repeating: [], count: parts.count)
+            for i in (q * block)..<min(v.count, (q + 1) * block) {
+                let s = v[i].flatMap { Dates.parse($0, style) }
+                for k in parts.indices { out[k].append(s?.value(parts[k]) ?? .nan) }
+            }
+            return out
+        }
+        return parts.indices.map { k in chunks.flatMap { $0[k] } }
     }
     private func textMatrix(_ t: Table) throws -> Matrix {
         var cols = [[Double]]()
@@ -265,6 +289,15 @@ public struct Preprocessor: Codable, Sendable {
                 if ok.isEmpty { continue }
                 let fill = c.numericImputation == .mean ? Stats.mean(ok) : (c.numericImputation == .median ? Stats.median(ok) : 0)
                 p.numeric.append(NumericInput(name: col.name, fill: fill, indicator: c.missingIndicators && ok.count < v.count))
+            } else if let style = Dates.style(col) {
+                // Only the parts that change can teach a model something.
+                var d = DateInput(name: col.name, style: style, parts: [], fills: [])
+                for (part, v) in zip(Dates.Part.allCases, Preprocessor.split(col, style, Dates.Part.allCases)) {
+                    let ok = v.filter { !$0.isNaN }
+                    guard let first = ok.first, ok.contains(where: { $0 != first }) else { continue }
+                    d.parts.append(part); d.fills.append(Stats.median(ok))
+                }
+                if !d.parts.isEmpty { p.dates = (p.dates ?? []) + [d] }
             } else {
                 let raw = col.strings
                 var counts = [String: Int]()
@@ -288,6 +321,7 @@ public struct Preprocessor: Codable, Sendable {
         }
         names = p.numeric.map(\.name); origin = names
         for n in p.numeric where n.indicator { names.append("\(n.name) is missing"); origin.append(n.name) }
+        for d in p.dates ?? [] { for q in d.parts { names.append("\(d.name) \(q.rawValue)"); origin.append(d.name) } }
         let numericCount = p.numeric.count
         var M = try p.numericMatrix(table)
         let T = try p.textMatrix(table)

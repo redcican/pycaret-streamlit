@@ -107,3 +107,83 @@ final class ExploreTests: XCTestCase {
         }
     }
 }
+
+/// Reading files and dates, and the settings that choose themselves.
+final class FlowTests: XCTestCase {
+    func testDatesInManyForms() {
+        let want = Dates.Stamp(year: 2024, month: 3, day: 31, hour: 14, minute: 5, second: 0)
+        XCTAssertEqual(Dates.parse("2024-03-31 14:05:00", .yearFirst), want)
+        XCTAssertEqual(Dates.parse("2024-03-31T14:05:00.250Z", .yearFirst), want)
+        XCTAssertEqual(Dates.parse("2024/3/31 14:05", .yearFirst), want)
+        XCTAssertEqual(Dates.parse("31.03.2024 14:05", .dayFirst), want)
+        XCTAssertEqual(Dates.parse("3/31/2024 2:05 PM", .monthFirst), want)
+        XCTAssertEqual(want.weekday, 7)                                   // a Sunday
+        XCTAssertEqual(Dates.parse("1970-01-02 12:00", .yearFirst)?.days, 1.5)
+        XCTAssertEqual(Dates.parse("1969-12-31", .yearFirst)?.weekday, 3)
+        for bad in ["2023-02-29", "2024-13-01", "31/03/2024", "12-34", "2024-03-31 25:00", "hello world"] { XCTAssertNil(Dates.parse(bad, .yearFirst), bad) }
+        XCTAssertNil(Dates.parse("31/03/2024", .monthFirst))
+    }
+    func testDateStyleOfAColumn() {
+        func style(_ v: [String?]) -> Dates.Style? { Dates.style(Column(name: "d", values: .text(v))) }
+        XCTAssertEqual(style([nil, "2024-01-05", "2024-02-06"]), .yearFirst)
+        XCTAssertEqual(style(["05/01/2024", "25/01/2024"]), .dayFirst)
+        XCTAssertEqual(style(["01/05/2024", "01/25/2024"]), .monthFirst)
+        XCTAssertEqual(style(["01.05.2024", "02.05.2024"]), .dayFirst)
+        XCTAssertNil(style(["red", "blue"]))
+        XCTAssertNil(style(["2024-01-05", "red", "blue"]))
+    }
+    /// The target depends only on the hour and the day of the week, which nothing but the date tells.
+    func testModelsLearnFromDates() throws {
+        var rng = SeededRandom(3), dates = [String?](), y = [Double]()
+        for i in 0..<1500 {
+            let day = 1 + rng.int(28), month = 1 + rng.int(12), hour = rng.int(24), s = String(format: "2024-%02d-%02d %02d:00", month, day, hour)
+            dates.append(i == 7 ? nil : s)
+            y.append(Double(hour >= 7 && hour < 19 ? 10 : 0) + (Dates.parse(s, .yearFirst)!.weekday > 5 ? 5 : 0) + 0.3 * rng.normal())
+        }
+        let t = Table(columns: [Column(name: "when", values: .text(dates)), Column(name: "noise", values: .numeric(y.map { _ in rng.normal() })), Column(name: "y", values: .numeric(y))])
+        let e = try Experiment(table: t, target: "y", classification: false, config: PrepConfig())
+        XCTAssertTrue(e.prep.featureNames.contains("when hour") && e.prep.featureNames.contains("when weekday"))
+        XCTAssertFalse(e.prep.featureNames.contains("when year"), "a part that never changes is left out")
+        let m = try e.train(.single("lightgbm", [:]))
+        XCTAssertGreaterThan(m.testScores["R2"]!, 0.95)
+        XCTAssertEqual(m.fields.first { $0.name == "when" }?.isDate, true)
+        let p = try m.predict(Table(columns: [Column(name: "when", values: .text(["2024-05-08 03:00", "2024-05-11 12:00"])), Column(name: "noise", values: .numeric([0, 0]))]))
+        XCTAssertEqual(p[0].value, 0, accuracy: 1.5); XCTAssertEqual(p[1].value, 15, accuracy: 1.5)
+        XCTAssertEqual(try JSONDecoder().decode(TrainedModel.self, from: JSONEncoder().encode(m)).fields.count, m.fields.count)
+    }
+    func testReaderHandlesOddFiles() throws {
+        func read(_ s: String) throws -> Table { try Table.parse(Data(s.utf8)) }
+        // Rows that are too short or too long, blank lines, no line break at the end, a separator at the end.
+        let t = try read("a,b,c\n1,2\n\n3,4,5,6\r\n\r\n7,,")
+        XCTAssertEqual(t.rowCount, 3)
+        XCTAssertEqual(t["a"]!.numbers, [1, 3, 7])
+        XCTAssertEqual(t["b"]!.strings, ["2", "4", nil]); XCTAssertEqual(t["c"]!.strings, [nil, "5", nil])
+        let q = try read("a,b\n\"x,\n\"\"1\"\"\",\"2\"\n\"\",3\n z ,\"4\"\n")
+        XCTAssertEqual(q["a"]!.strings, ["x,\n\"1\"", nil, "z"]); XCTAssertEqual(q["b"]!.numbers, [2, 3, 4])
+        XCTAssertEqual(try read("a;b\n1,5;x\n-0,25;y\n").columns[0].numbers, [1.5, -0.25])
+        XCTAssertThrowsError(try read("a,b\n")); XCTAssertThrowsError(try read(""))
+        // A text value late in the file turns the whole column into text.
+        let late = try read("v\n" + (0..<40_000).map { $0 == 39_990 ? "x" : "\($0)" }.joined(separator: "\n"))
+        XCTAssertFalse(late["v"]!.isNumeric); XCTAssertEqual(late["v"]!.string(5), "5"); XCTAssertEqual(late.rowCount, 40_000)
+    }
+    /// The quick way to read numbers must give the very same value as the standard one.
+    func testNumbersAreReadExactly() throws {
+        var rng = SeededRandom(9)
+        var s = ["0", "-0", "+5", ".5", "1e5", "-1.5E-7", "0.1", "123456789012345", "1234567890123456789", "0.000000000000000000000001", "9007199254740993", "3.141592653589793", "0x1F"]
+        for _ in 0..<5000 { s.append(String(format: "%.\(rng.int(12))f", rng.normal() * Foundation.pow(10, Double(rng.int(9) - 3)))) }
+        for _ in 0..<2000 { s.append("\(rng.normal())") }
+        let v = try Table.parse(Data(("v\n" + s.joined(separator: "\n")).utf8))["v"]!.numbers
+        XCTAssertEqual(v.count, s.count)
+        for (a, b) in zip(v, s) { XCTAssertEqual(a.bitPattern, Double(b)!.bitPattern, b) }
+    }
+    func testAutomaticFoldsAndPreparedRows() throws {
+        func scheme(_ n: Int, _ folds: Int) throws -> Int {
+            let x = (0..<n).map { Double($0 % 97) }
+            var c = PrepConfig(); c.folds = folds
+            let e = try Experiment(table: Table(columns: [Column(name: "x", values: .numeric(x)), Column(name: "y", values: .numeric(x.map { $0 * 2 + 1 }))]), target: "y", classification: false, config: c)
+            XCTAssertEqual(e.XtrainRaw.data, try e.prep.transform(e.features.select(rows: e.trainRows)).data)
+            return e.scheme.folds
+        }
+        XCTAssertEqual(try scheme(1000, 0), 10); XCTAssertEqual(try scheme(10_000, 0), 5); XCTAssertEqual(try scheme(150_000, 0), 3); XCTAssertEqual(try scheme(10_000, 7), 7)
+    }
+}

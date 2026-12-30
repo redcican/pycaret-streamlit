@@ -27,15 +27,15 @@ struct EidoApp: App {
                 Button(store.inspector ? "Hide Inspector" : "Show Inspector") { store.inspector.toggle() }.keyboardShortcut("i", modifiers: [.command, .option])
             }
             CommandMenu("Go") {
-                ForEach(Array(Store.Section.allCases.enumerated()), id: \.element) { i, s in
+                ForEach(Array(store.steps.enumerated()), id: \.element) { i, s in
                     Button(s.rawValue) { store.section = s }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
                 }
                 Divider()
-                Button("Previous Step") { store.step(-1) }.keyboardShortcut("[").disabled(store.section == Store.Section.allCases.first)
-                Button("Next Step") { store.step(1) }.keyboardShortcut("]").disabled(store.section == Store.Section.allCases.last)
+                Button("Previous Step") { store.step(-1) }.keyboardShortcut("[").disabled(store.section == store.steps.first)
+                Button("Next Step") { store.step(1) }.keyboardShortcut("]").disabled(store.section == store.steps.last)
             }
             CommandMenu("Model") {
-                Button("Prepare Data") { store.section = .prepare; store.prepare() }.disabled(store.table == nil || store.busy != nil)
+                Button("Train Models") { store.startTraining() }.disabled(store.table == nil || store.busy != nil)
                 Button("Build Best Blend") { store.section = .train; store.autoBlend(store.rankMetric) }.disabled(!store.canBlend)
                 Divider()
                 ForEach(store.models.prefix(9)) { m in
@@ -61,7 +61,7 @@ struct RootView: View {
         @Bindable var store = store
         NavigationSplitView {
             List(selection: Binding<Store.Section?>(get: { store.section }, set: { if let s = $0 { store.section = s } })) {
-                ForEach(Store.Section.groups, id: \.0) { name, items in
+                ForEach(store.stepGroups, id: \.0) { name, items in
                     SwiftUI.Section(name) { ForEach(items, id: \.self) { StepRow(step: $0).tag($0) } }
                 }
             }
@@ -77,8 +77,8 @@ struct RootView: View {
                 .navigationSubtitle(store.fileName ?? "")
                 .toolbar {
                     ToolbarItemGroup(placement: .navigation) {
-                        Button { store.step(-1) } label: { Label("Previous Step", systemImage: "chevron.left") }.help("Previous step (⌘[)").disabled(store.section == Store.Section.allCases.first)
-                        Button { store.step(1) } label: { Label("Next Step", systemImage: "chevron.right") }.help("Next step (⌘])").disabled(store.section == Store.Section.allCases.last)
+                        Button { store.step(-1) } label: { Label("Previous Step", systemImage: "chevron.left") }.help("Previous step (⌘[)").disabled(store.section == store.steps.first)
+                        Button { store.step(1) } label: { Label("Next Step", systemImage: "chevron.right") }.help("Next step (⌘])").disabled(store.section == store.steps.last)
                     }
                     ToolbarItemGroup(placement: .secondaryAction) {
                         Menu { Button("Open Data…", systemImage: "tablecells") { store.openData() }; Button("Open Model…", systemImage: "shippingbox") { store.openModel() }; Button("Examples…", systemImage: "books.vertical") { store.showExamples = true } } label: { Label("Open", systemImage: "folder") }.help("Open data or a saved model")

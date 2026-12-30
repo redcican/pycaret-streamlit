@@ -14,12 +14,10 @@ struct PredictScreen: View {
             Screen {
                 form(fields)
                 batch
+                if store.task != .clustering { keep }
             }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if store.task != .clustering && store.experiment != nil && store.current?.opened == false {
-                        Button { store.saveModel(finalize: true) } label: { Label("Retrain on All Rows and Save", systemImage: "arrow.triangle.2.circlepath") }.help("Retrain on all rows, holdout included, and save. Scores shown stay those of the original model.").disabled(store.busy != nil)
-                    }
                     Button { pick() } label: { Label("Predict a File", systemImage: "doc.badge.gearshape") }.help("Predict every row of a CSV or Excel file").disabled(store.busy != nil)
                     RunButton(title: "Predict", icon: "sparkles") { predict(fields) }
                 }
@@ -28,7 +26,7 @@ struct PredictScreen: View {
             .onChange(of: store.clusters?.created) { reset() }
             .onChange(of: store.demoTab) { if store.demoTab == 1 { predict(fields) } }
         } else {
-            EmptyPrompt(title: "No model selected", text: "Train a model, or open one you saved earlier.", icon: "sparkles", action: "Open Model…") { store.openModel() }
+            EmptyPrompt(title: "No model selected", text: "Train a model, or open a saved one with File > Open Model.", icon: "sparkles", action: store.table == nil ? "Open Model…" : "Train Models") { if store.table == nil { store.openModel() } else { store.startTraining() } }
         }
     }
     private func form(_ fields: [InputField]) -> some View {
@@ -46,6 +44,10 @@ struct PredictScreen: View {
     func predict(_ fields: [InputField]) {
         single = nil; singleCluster = nil
         // An unreadable number must not turn into a missing value, because missing values are filled in silently.
+        for f in fields where f.isDate == true {
+            let s = (values[f.name] ?? standard(f)).trimmingCharacters(in: .whitespaces)
+            if !s.isEmpty && !Dates.Style.allCases.contains(where: { Dates.parse(s, $0) != nil }) { store.error = "“\(s)” is not a date for \(f.name). Write it as in the data, such as \(standard(f))."; return }
+        }
         for f in fields where f.isNumeric {
             let s = (values[f.name] ?? standard(f)).trimmingCharacters(in: .whitespaces)
             if !s.isEmpty && Double(s)?.isFinite != true { store.error = "“\(s)” is not a number for \(f.name). Use a point for decimals, such as 1.5, or leave it empty if the value is unknown."; return }
@@ -76,11 +78,21 @@ struct PredictScreen: View {
             }
         }
     }
+    /// The last step: a file that can be opened again on another day.
+    private var keep: some View {
+        let opened = store.current?.opened == true
+        return Card("Keep this model", note: opened ? "This model came from a file." : "It was trained without the test rows. For daily use you can train it once more on every row. Its scores stay the ones measured before.") {
+            HStack {
+                if !opened { Button("Train on All Rows and Save…", systemImage: "arrow.triangle.2.circlepath") { store.saveModel(finalize: true) } }
+                Button(opened ? "Save a Copy…" : "Save as It Is…", systemImage: "square.and.arrow.down") { store.saveModel(finalize: false) }
+            }.disabled(store.busy != nil)
+        }
+    }
     private var batch: some View {
         Card("Predict a file", note: "Choose a CSV or Excel file with the same columns. Extra columns are kept.") {
             HStack {
                 Button("Choose File…", systemImage: "doc") { pick() }
-                if store.table != nil { Button("Use Current Data", systemImage: "tablecells") { if let t = store.table { score(t) } } }
+                if store.table != nil { Button("Use the Open Data", systemImage: "tablecells") { if let t = store.table { score(t) } } }
                 Spacer()
                 if let s = store.scored { Button("Export…", systemImage: "square.and.arrow.up") { store.export(s, name: "prediction") } }
             }
@@ -106,6 +118,7 @@ private struct FieldInput: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(field.name).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(field.name)
             if field.isNumeric { TextField("", text: $text).textFieldStyle(.roundedBorder).help("Seen in the data: \(number(field.low)) to \(number(field.high))") }
+            else if field.isDate == true { TextField("", text: $text).textFieldStyle(.roundedBorder).help("Write the date as in the data, such as \(field.options.first ?? "")") }
             else { Picker("", selection: $text) { ForEach(field.options, id: \.self) { Text($0).tag($0) } }.labelsHidden() }
         }
     }
@@ -114,13 +127,13 @@ private struct FieldInput: View {
 struct DesignScreen: View {
     @Environment(Store.self) private var store
     var body: some View {
-        if let e = store.experiment, let m = store.current {
-            if e.objective.isClassification { EmptyPrompt(title: "Only for regression", text: "Inverse design searches for inputs that give a wanted number.", icon: "scope") }
+        if let m = store.current {
+            if m.model.objective.isClassification { EmptyPrompt(title: "Only for regression", text: "Inverse design searches for inputs that give a wanted number.", icon: "scope") }
             else if m.opened { EmptyPrompt(title: "Opened models can only predict", text: "Inverse design needs the data a model was trained on. Select a model you trained here.", icon: "scope", action: "Go to Train") { store.section = .train } }
-            else { DesignBody(e: e, m: m.model).id(m.id) }
+            else if let e = m.experiment { DesignBody(e: e, m: m.model).id(m.id) }
         } else if store.task != .regression { EmptyPrompt(title: "Only for regression", text: "Inverse design searches for inputs that give a wanted number.", icon: "scope") }
-        else if store.experiment == nil { NeedsSetup() }
-        else { EmptyPrompt(title: "Train a model first", text: "Inverse design runs your model backwards.", icon: "scope", action: "Go to Train") { store.section = .train } }
+        else if store.table == nil { NeedsData() }
+        else { EmptyPrompt(title: "Train a model first", text: "Inverse design runs your model backwards.", icon: "scope", action: "Train Models") { store.startTraining() } }
     }
 }
 private struct DesignBody: View {
@@ -280,7 +293,7 @@ enum DemoMode {
         if s.task == .clustering { s.config.ignored = [s.target] }      // the known answer must not shape the clusters
         s.section = .explore; await idle(); shoot("2-explore"); s.demoTab = 1; await idle(); shoot("2-explore-more"); s.demoTab = 0
         if all { await tour(Array(2..<12), "2-explore"); s.demoTab = 12; await idle(); await shootBottom("2-explore-column"); s.demoTab = 0 }
-        s.section = .prepare; await idle(); s.prepare(); await idle(); shoot("3-prepare")
+        s.section = .prepare; await idle(); shoot("3-prepare"); s.prepare(); await idle()
         s.section = .train; await idle()
         if s.task == .clustering {
             s.cluster("kmeans", k: 3); await idle(); shoot("4-train"); s.section = .analyze; await idle(); shoot("5-analyze")
@@ -292,7 +305,7 @@ enum DemoMode {
             if all { await tour([21, 22, 23], "4-train") }
             s.section = .analyze; await idle(); shoot("5-analyze")
             s.demoTab = 1; await idle(); try? await Task.sleep(for: .seconds(2)); shoot("6-explain"); await shootBottom("6-explain-more")
-            if all { await tour([11, 12, 13], "6-explain"); await tour(Array(101..<(e.objective.isClassification ? 113 : 109)), "5-analyze") }
+            if all { await tour([11, 12, 13], "6-explain"); await tour(Array(101..<(e.objective.isClassification ? 111 : 107)), "5-analyze") }
         }
         s.demoTab = 0
         s.section = .predict; await idle(); s.demoTab = 1; await idle(); shoot("7-predict"); s.demoTab = 0

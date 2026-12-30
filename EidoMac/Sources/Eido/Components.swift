@@ -97,6 +97,16 @@ struct NumberRow: View {
     @Binding var value: Double
     var body: some View { LabeledContent(label) { TextField("", value: $value, format: .number.precision(.fractionLength(0...6)).grouping(.never)).frame(width: 90).multilineTextAlignment(.trailing) } }
 }
+/// A share as a percentage on a slider.
+struct ShareRow: View {
+    let label: String
+    @Binding var value: Double
+    var range = 0.05...1.0
+    var step = 0.05
+    var body: some View {
+        LabeledContent(label) { HStack { Slider(value: $value, in: range, step: step).labelsHidden().frame(width: 180); Text(value.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit().frame(width: 44, alignment: .trailing) } }
+    }
+}
 struct IntRow: View {
     let label: String
     @Binding var value: Int
