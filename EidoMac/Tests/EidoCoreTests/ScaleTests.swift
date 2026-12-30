@@ -120,7 +120,7 @@ final class ScaleTests: XCTestCase {
 
     /// Two copies of a column split equally well. Which one comes first in the file must not decide.
     func testTiesDoNotFavorTheFirstColumn() {
-        let (X, y) = data(300, 2), Z = Matrix(rows: 300, cols: 2, data: (0..<300).flatMap { [X[$0, 0], X[$0, 0]] })
+        let (X, y) = data(300, 5), Z = Matrix(rows: 300, cols: 2, data: (0..<300).flatMap { [X[$0, 0], X[$0, 0]] })
         let g = TreeGrower(binned: BinnedMatrix(Z), options: GrowOptions()), rows = (0..<300).map { Int32($0) }, s = RowStats.of(y, .regression, nil)
         let used = g.grow(rows: rows, stats: s, seed: 3).feature.filter { $0 >= 0 }, share = Double(used.filter { $0 == 0 }.count) / Double(used.count)
         XCTAssertEqual(share, 0.5, accuracy: 0.15)
