@@ -58,6 +58,19 @@ On identical splits of the Elongation sample, linear regression, ridge and Bayes
 
 The `PB` column in that sample is the row number divided by 1000. Without it, the models score about zero, so do not read the sample's scores as real predictive skill.
 
+## Explore
+
+| View | What it shows | Based on |
+| --- | --- | --- |
+| Related to the target | Every column against the one to predict: correlation, rank correlation, mutual information, F or chi-squared test, the cross-validated score of a small tree on that column alone, and overlap with the other columns (VIF) | `f_regression`, `f_classif`, `mutual_info_*` |
+| Compare With | Any two columns: scatter chart with average and straight line, boxes, or shares | |
+| Correlation | Every pair of columns | |
+| Data Map | Principal components with their weights, or t-SNE, colored by any column | `PCA`, `TSNE` |
+| Unusual Rows | The 200 rows that differ most, with the column that stands out | `IsolationForest`, `LocalOutlierFactor` |
+
+- Tests against scikit-learn 1.10 cover the scores of these views. For two text columns Eido uses the chi-squared test of independence, which differs from scikit-learn's `chi2`.
+- Mutual information uses 4,000 random rows, the score alone 2,000, VIF 50,000, the component map 20,000, t-SNE 1,000, the isolation forest 200,000 and the local outlier factor 3,000. Data Map and Unusual Rows use number columns only.
+
 ## Correlation methods
 
 | Method | What it finds | Rows used |

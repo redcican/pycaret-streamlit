@@ -15,6 +15,12 @@ extension Color {
     static let series: [Color] = [.init(light: 0x257de0, dark: 0x338ced), .init(light: 0xf47230, dark: 0xe76624), .init(light: 0x00b894, dark: 0x00a888), .init(light: 0xf2a600, dark: 0xd28e05),
                                   .init(light: 0xee7fac, dark: 0xe24d8b), .init(light: 0x008a17, dark: 0x0aac23), .init(light: 0x6a4ce2, dark: 0x9887ef), .init(light: 0xec4647, dark: 0xeb6263)]
     static let other = Color(light: 0x9a9a9a, dark: 0x7a7a7a)
+    /// One hue from low to high, for groups with an order. The strongest step stands out most from the background.
+    private static let ramp: [Color] = [.init(light: 0x9cc7f7, dark: 0x1d4f87), .init(light: 0x62a4ee, dark: 0x2a6fbd), .init(light: 0x257de0, dark: 0x4a9bf0), .init(light: 0x1a5aa6, dark: 0x8bc0f7), .init(light: 0x0f3666, dark: 0xcfe4fc)]
+    static func steps(_ names: [String]) -> [Color] {
+        let n = names.filter { $0 != "Missing" }.count
+        return names.enumerated().map { $0.element == "Missing" ? other : ramp[n < 2 ? 2 : min(4, $0.offset * 4 / (n - 1))] }
+    }
     /// Blue for positive, red for negative, neutral at zero.
     static func diverging(_ v: Double) -> Color {
         let pole = v >= 0 ? Color(light: 0x257de0, dark: 0x338ced) : Color(light: 0xec4647, dark: 0xeb6263)
@@ -167,6 +173,8 @@ struct PointChart: View {
     var unit = false            // both axes run from 0 to 1
     var diagonal: String?       // dashed y = x reference with its meaning
     var sizes = false           // marker area follows `band`
+    var lines: Set<String> = []     // series of a scatter chart that are drawn as lines
+    var ramp = false            // series are steps from low to high
     var height: CGFloat = 300
     @State private var hover: CurvePoint?
     @State private var asTable = false
@@ -179,7 +187,7 @@ struct PointChart: View {
     var body: some View {
         // Scatter groups beyond eight fold into one neutral group.
         let names = order, kept = Array(names.prefix(names.count > 8 ? 7 : 8)), folded = names.count > 8
-        let domain = kept + (folded ? ["Other"] : []), colors = Array(Color.series.prefix(kept.count)) + (folded ? [Color.other] : [])
+        let domain = kept + (folded ? ["Other"] : []), colors = (ramp ? Color.steps(kept) : Array(Color.series.prefix(kept.count))) + (folded ? [Color.other] : [])
         let keptSet = Set(kept)
         VStack(alignment: .trailing, spacing: 6) {
             if asTable { DataGrid(table: tableView) } else {
@@ -211,7 +219,7 @@ struct PointChart: View {
             }
             ForEach(points) { p in
                 let s = kept.contains(p.series) ? p.series : "Other"
-                if style == .line {
+                if style == .line || lines.contains(p.series) {
                     LineMark(x: .value(x, p.x), y: .value(y, p.y), series: .value("Series", p.series)).foregroundStyle(by: .value("Series", s)).lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                     if points.count <= 40 { PointMark(x: .value(x, p.x), y: .value(y, p.y)).foregroundStyle(by: .value("Series", s)).symbolSize(50) }
                 } else {

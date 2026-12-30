@@ -279,6 +279,7 @@ enum DemoMode {
         if let t = env["EIDO_TASK"], let k = Store.TaskKind(rawValue: t) { s.task = k }
         if s.task == .clustering { s.config.ignored = [s.target] }      // the known answer must not shape the clusters
         s.section = .explore; await idle(); shoot("2-explore"); s.demoTab = 1; await idle(); shoot("2-explore-more"); s.demoTab = 0
+        if all { await tour(Array(2..<12), "2-explore"); s.demoTab = 12; await idle(); await shootBottom("2-explore-column"); s.demoTab = 0 }
         s.section = .prepare; await idle(); s.prepare(); await idle(); shoot("3-prepare")
         s.section = .train; await idle()
         if s.task == .clustering {

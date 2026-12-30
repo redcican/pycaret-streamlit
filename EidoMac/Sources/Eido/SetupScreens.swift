@@ -59,12 +59,20 @@ struct ExploreScreen: View {
     @Environment(Store.self) private var store
     @State private var chosen: String?
     @State private var search = ""
-    private static let map = "\u{0}correlation"
+    // Column names never start with a zero character.
+    private static let map = "\u{0}correlation", related = "\u{0}target", spread = "\u{0}map", unusual = "\u{0}unusual"
     var body: some View {
         if let p = store.profile {
             HSplitView {
                 List(selection: $chosen) {
-                    if p.columns.count > 1 { SideRow(title: "Correlation", icon: "square.grid.3x3.fill", detail: "Every pair of columns").tag(Self.map) }
+                    if p.columns.count > 1 {
+                        SwiftUI.Section("Overview") {
+                            if store.task != .clustering { SideRow(title: "Related to \(store.target)", icon: "scope", detail: "Each column against it").tag(Self.related) }
+                            SideRow(title: "Correlation", icon: "square.grid.3x3.fill", detail: "Every pair of columns").tag(Self.map)
+                            SideRow(title: "Data Map", icon: "map", detail: "All rows in one picture").tag(Self.spread)
+                            SideRow(title: "Unusual Rows", icon: "exclamationmark.magnifyingglass", detail: "Rows unlike the rest").tag(Self.unusual)
+                        }
+                    }
                     SwiftUI.Section("Columns") {
                         ForEach(p.columns.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { c in
                             HStack {
@@ -87,11 +95,23 @@ struct ExploreScreen: View {
                 .frame(minWidth: 220, idealWidth: 270, maxWidth: 300, maxHeight: .infinity)
                 Group {
                     if chosen == Self.map { CorrelationPanel() }
+                    else if chosen == Self.related && store.task != .clustering { TargetPanel { chosen = $0 } }
+                    else if chosen == Self.spread { DataMapPanel() }
+                    else if chosen == Self.unusual { UnusualPanel() }
                     else if let c = p.columns.first(where: { $0.name == chosen }) ?? p.columns.first { Screen { detail(c) } }
                 }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
             }
             .onAppear { if chosen == nil { chosen = p.columns.first?.name } }
-            .onChange(of: store.demoTab) { if store.demoTab == 1 { chosen = Self.map } }
+            .onChange(of: store.demoTab) {
+                switch store.demoTab {
+                case 1: chosen = Self.map
+                case 2..<8: chosen = Self.related
+                case 8, 9: chosen = Self.spread
+                case 10, 11: chosen = Self.unusual
+                case 12..<15: chosen = p.columns.indices.contains(store.demoTab - 12) ? p.columns[store.demoTab - 12].name : chosen
+                default: break
+                }
+            }
             .toolbar { ToolbarItem(placement: .primaryAction) { RunButton(title: "Prepare", icon: "wand.and.stars") { store.section = .prepare; if !store.isDone(.prepare) { store.prepare() } } } }
         } else { NeedsData() }
     }
@@ -107,7 +127,8 @@ struct ExploreScreen: View {
                 }
             }
             ForEach(c.notes, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
-            Card { ColumnBars(profile: c).frame(height: 280) }
+            Card { ColumnBars(profile: c).frame(height: 220) }
+            RelationCard(column: c.name).id(c.name)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], spacing: 10) {
                 Stat(label: "Missing", value: c.missing.formatted()); Stat(label: "Distinct", value: c.distinct.formatted())
                 if c.isNumeric {
