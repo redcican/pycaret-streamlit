@@ -74,10 +74,11 @@ struct ChoiceTile: View {
 struct IconTabs<T: Hashable>: View {
     let items: [(T, String, String)]     // value, name, symbol
     @Binding var selection: T
+    var icons = true
     var body: some View {
         HStack(spacing: 2) {
             ForEach(items.indices, id: \.self) { i in
-                Button { selection = items[i].0 } label: { Label(items[i].1, systemImage: items[i].2).labelStyle(.titleAndIcon).font(.callout).lineLimit(1).fixedSize().padding(.horizontal, 10).padding(.vertical, 5) }
+                Button { selection = items[i].0 } label: { HStack(spacing: 6) { if icons { Image(systemName: items[i].2) }; Text(items[i].1) }.font(.callout).lineLimit(1).fixedSize().padding(.horizontal, 10).padding(.vertical, 5) }
                     .buttonStyle(SegmentStyle(selected: selection == items[i].0)).accessibilityAddTraits(selection == items[i].0 ? .isSelected : [])
             }
         }.padding(2).background(Color.primary.opacity(0.05), in: Capsule())
@@ -101,7 +102,12 @@ struct TabBar<T: Hashable>: View {
     let items: [(T, String, String)]
     @Binding var selection: T
     var body: some View {
-        VStack(spacing: 0) { IconTabs(items: items, selection: $selection).padding(.vertical, 6).frame(maxWidth: .infinity).background(.bar); Divider() }
+        VStack(spacing: 0) {
+            // In a narrow pane the names matter more than the icons.
+            ViewThatFits(in: .horizontal) { IconTabs(items: items, selection: $selection); IconTabs(items: items, selection: $selection, icons: false) }
+                .padding(.vertical, 6).frame(maxWidth: .infinity).background(.bar)
+            Divider()
+        }
     }
 }
 /// Two panes with a divider that can be dragged. VSplitView next to an inspector sends AppKit into an endless

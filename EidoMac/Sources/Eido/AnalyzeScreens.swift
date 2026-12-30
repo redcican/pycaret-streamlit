@@ -7,11 +7,12 @@ struct Computed<Value, Content: View>: View {
     let key: String
     let work: () throws -> Value
     @ViewBuilder let content: (Value) -> Content
-    @State private var value: Value?
+    // A result belongs to its key. When another file is opened, the old one must not meet the new table.
+    @State private var value: (key: String, value: Value)?
     @State private var failure: String?
     var body: some View {
         Group {
-            if let value { content(value) }
+            if let value, value.key == key { content(value.value) }
             else if let failure { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             else { HStack { ProgressView().controlSize(.small); Text("Calculating").foregroundStyle(.secondary) }.frame(maxWidth: .infinity, minHeight: 160) }
         }
@@ -25,7 +26,7 @@ struct Computed<Value, Content: View>: View {
             }
             let r = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
             if Task.isCancelled { return }
-            switch r { case .success(let v): value = v; case .failure(let e): failure = e.localizedDescription }
+            switch r { case .success(let v): value = (key, v); case .failure(let e): failure = e.localizedDescription }
         }
     }
 }

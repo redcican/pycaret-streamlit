@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import Charts
 import EidoCore
@@ -135,29 +136,82 @@ struct MultiPicker: View {
 
 /// Native data table: columns resize, and cells can be selected and copied row by row.
 struct DataGrid: View {
-    private struct Line: Identifiable { let id: Int }
     let table: EidoCore.Table
     var limit = 200
     var fills = false           // take all the space there is instead of a preview's height
     var target: String?
-    @State private var selection = Set<Int>()
+    var wide: String?           // a column with longer texts
     var body: some View {
         let rows = min(limit, table.rowCount)
         VStack(alignment: .leading, spacing: 6) {
-            SwiftUI.Table((0..<rows).map { Line(id: $0) }, selection: $selection) {
-                TableColumn("") { Text("\($0.id + 1)").foregroundStyle(.tertiary).monospacedDigit() }.width(40)
-                TableColumnForEach(table.columns) { c in
-                    TableColumn(c.name == target ? "◎ \(c.name)" : c.name) { l in cell(c, l.id) }.width(min: 50, ideal: 96)
-                }
-            }
-            .copyable(selection.sorted().map { i in table.columns.map { $0.string(i) ?? "" }.joined(separator: "\t") })
-            .frame(minHeight: fills ? 200 : nil, maxHeight: fills ? .infinity : nil).frame(height: fills ? nil : min(320, CGFloat(rows) * 24 + 40))
+            GridView(table: table, rows: rows, target: target, wide: wide)
+                .frame(minHeight: fills ? 200 : nil, maxHeight: fills ? .infinity : nil).frame(height: fills ? nil : min(320, CGFloat(rows) * 24 + 40))
             if table.rowCount > rows { Text("Showing the first \(rows) of \(table.rowCount.formatted()) rows").font(.caption).foregroundStyle(.secondary).padding(.horizontal, fills ? 14 : 0).padding(.bottom, fills ? 6 : 0) }
         }
     }
-    private func cell(_ c: Column, _ i: Int) -> some View {
-        let s = c.string(i)
-        return Text(s.map { c.isNumeric ? number(Double($0)) : $0 } ?? "–").monospacedDigit().lineLimit(1).foregroundStyle(s == nil ? .tertiary : .primary)
+}
+/// The rows of a DataGrid. SwiftUI's own table lays out every cell by itself, which stops the window for seconds on wide files.
+private struct GridView: NSViewRepresentable {
+    let table: EidoCore.Table, rows: Int
+    let target: String?, wide: String?
+    func makeCoordinator() -> Source { Source(self) }
+    func makeNSView(context: Context) -> NSScrollView {
+        let t = CopyTable(), scroll = NSScrollView()
+        t.style = .fullWidth; t.rowHeight = 24; t.usesAutomaticRowHeights = false; t.usesAlternatingRowBackgroundColors = true
+        t.allowsMultipleSelection = true; t.allowsColumnReordering = false; t.columnAutoresizingStyle = .noColumnAutoresizing
+        t.dataSource = context.coordinator; t.delegate = context.coordinator
+        t.text = { [weak c = context.coordinator] in c?.text($0) ?? "" }
+        scroll.documentView = t; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autohidesScrollers = true
+        context.coordinator.fill(t)
+        return scroll
+    }
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let t = scroll.documentView as? NSTableView else { return }
+        let old = context.coordinator.grid
+        context.coordinator.grid = self
+        if old.table.names != table.names || old.target != target || old.wide != wide { context.coordinator.fill(t) }
+        t.reloadData()
+    }
+    @MainActor final class Source: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        var grid: GridView
+        init(_ g: GridView) { grid = g }
+        func fill(_ t: NSTableView) {
+            for c in t.tableColumns { t.removeTableColumn(c) }
+            for i in -1..<grid.table.columns.count {
+                let c = NSTableColumn(identifier: .init("\(i)"))
+                c.minWidth = i < 0 ? 40 : 50; c.width = i < 0 ? 44 : 96
+                if i >= 0 {
+                    let name = grid.table.columns[i].name
+                    c.title = name == grid.target ? "◎ \(name)" : name; c.headerToolTip = name
+                    if name == grid.wide { c.width = 190 }
+                } else { c.title = "" }
+                t.addTableColumn(c)
+            }
+        }
+        func text(_ rows: IndexSet) -> String { rows.map { i in grid.table.columns.map { $0.string(i) ?? "" }.joined(separator: "\t") }.joined(separator: "\n") }
+        func numberOfRows(in tableView: NSTableView) -> Int { grid.rows }
+        func tableView(_ t: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+            guard let column, let j = Int(column.identifier.rawValue), j < grid.table.columns.count, row < grid.rows else { return nil }
+            let id = NSUserInterfaceItemIdentifier("cell"), cell = t.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? {
+                let v = NSTableCellView(), f = NSTextField(labelWithString: "")
+                f.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular); f.lineBreakMode = .byTruncatingTail
+                f.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(f); v.textField = f; v.identifier = id
+                NSLayoutConstraint.activate([f.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 2), f.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -2), f.centerYAnchor.constraint(equalTo: v.centerYAnchor)])
+                return v
+            }()
+            let c = j < 0 ? nil : grid.table.columns[j], s = c?.string(row)
+            // Whole numbers such as row numbers are shown in full, not rounded.
+            func text(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e15 ? Int(v).formatted() : number(v) }
+            cell.textField?.stringValue = j < 0 ? "\(row + 1)" : s.map { c!.isNumeric ? Double($0).map(text) ?? $0 : $0 } ?? "–"
+            cell.textField?.textColor = s == nil ? .tertiaryLabelColor : .labelColor
+            cell.toolTip = c?.isNumeric == false ? s : nil
+            return cell
+        }
+    }
+    final class CopyTable: NSTableView, NSMenuItemValidation {
+        var text: (IndexSet) -> String = { _ in "" }
+        @objc func copy(_ sender: Any?) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text(selectedRowIndexes), forType: .string) }
+        func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action != #selector(copy(_:)) || !selectedRowIndexes.isEmpty }
     }
 }
 
@@ -192,7 +246,7 @@ struct PointChart: View {
         VStack(alignment: .trailing, spacing: 6) {
             if asTable { DataGrid(table: tableView) } else {
                 chart(keptSet).chartForegroundStyleScale(domain: domain, range: colors)
-                    .chartLegend(names.count > 1 ? .visible : .hidden).chartXAxisLabel(x).chartYAxisLabel(y).frame(height: height)
+                    .chartLegend(names.count > 1 ? .visible : .hidden).chartXAxis { AxisMarks(preset: logX ? .automatic : .aligned) }.chartXAxisLabel(x).chartYAxisLabel(y).frame(height: height)
             }
             Button { asTable.toggle() } label: { Label(asTable ? "Show Chart" : "Show Table", systemImage: asTable ? "chart.xyaxis.line" : "tablecells") }.buttonStyle(IconStyle()).help(asTable ? "Show the chart" : "Show the numbers as a table")
         }
@@ -305,7 +359,7 @@ private struct BinScale: ViewModifier {
     let profile: ColumnProfile
     func body(content: Content) -> some View {
         let top = Double(max(1, profile.bins.map(\.count).max() ?? 1)) * 1.05
-        if profile.isNumeric, let a = profile.bins.first?.low, let b = profile.bins.last?.high, a < b { content.chartXScale(domain: a...b).chartYScale(domain: 0...top) }
+        if profile.isNumeric, let a = profile.bins.first?.low, let b = profile.bins.last?.high, a < b { content.chartXAxis { AxisMarks(preset: .aligned) }.chartXScale(domain: a...b).chartYScale(domain: 0...top) }
         else { content.chartYScale(domain: 0...top) }
     }
 }

@@ -37,7 +37,7 @@ struct CorrelationPanel: View {
         if let t = store.table {
             VStack(spacing: 0) {
                 TabBar(items: CorrelationMethod.allCases.map { ($0, $0.rawValue, $0.icon) }, selection: $method)
-                Computed(key: "\(method.rawValue)|\(store.fileName ?? "")|\(t.rowCount)|\(target ?? "")", work: { [method, target] () -> Result in let m = CorrelationMap(t, method, keeping: target); return Result(map: m, similar: m.similarOrder()) }) { r in
+                Computed(key: "\(method.rawValue)|\(store.loads)|\(target ?? "")", work: { [method, target] () -> Result in let m = CorrelationMap(t, method, keeping: target); return Result(map: m, similar: m.similarOrder()) }) { r in
                     let m = r.map, o = arranged(r)
                     VStack(spacing: 0) {
                         PaneHeader(title: "Correlation", icon: "square.grid.3x3.fill", note: note(m, t)) {

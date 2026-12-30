@@ -15,7 +15,7 @@ extension RelationMeasure {
     }
     func hint(_ s: TargetStudy) -> String {
         switch self {
-        case .correlation: return s.classes.count > 2 ? "Strength from 0 to 1" : (s.classes.count == 2 ? "Right: higher values go with \(s.classes[1])" : "Straight-line relation, from −1 to 1")
+        case .correlation: return s.classes.count > 2 ? "Strength from 0 to 1" : (s.classes.count == 2 ? "Blue: higher values go with \(s.classes[1]). Red: with \(s.classes[0])" : "Straight-line relation, from −1 to 1") + (s.relations.contains { !$0.hasDirection && !$0.correlation.isNaN } ? ". Gray: no direction" : "")
         case .rank: return s.classes.count > 2 ? "Needs a number or two classes to predict" : "Steady rises or falls, even when curved"
         case .mutual: return "Any relation, also curved. 0 means none"
         case .significance: return "p: the chance of seeing this if there were no relation"
@@ -59,7 +59,7 @@ struct TargetPanel: View {
             let target = store.target, classes = store.task == .classification, ignored = store.config.ignored
             VStack(spacing: 0) {
                 TabBar(items: RelationMeasure.allCases.map { ($0, $0.rawValue, $0.icon) }, selection: $measure)
-                Computed(key: "\(store.fileName ?? "")|\(t.rowCount)|\(target)|\(classes)|\(ignored.sorted().joined(separator: "|"))", work: { try TargetStudy(t, target: target, classification: classes, ignored: ignored) }) { s in
+                Computed(key: "\(store.loads)|\(target)|\(classes)|\(ignored.sorted().joined(separator: "|"))", work: { try TargetStudy(t, target: target, classification: classes, ignored: ignored) }) { s in
                     VStack(spacing: 0) {
                         PaneHeader(title: "Related to \(s.target)", icon: "scope", note: measure.hint(s)) {
                             Button { asTable.toggle() } label: { Label(asTable ? "Show Bars" : "Show Table", systemImage: asTable ? "chart.bar.xaxis" : "tablecells") }.buttonStyle(IconStyle()).help(asTable ? "Show the bars" : "Show every measure as a table")
@@ -115,6 +115,8 @@ private struct RelationRow: View {
     @State private var over = false
     private var color: Color {
         if measure == .overlap && relation.inflation >= 10 { return Color.series[1] }
+        // Text columns have a strength without a direction, so they must not look positive.
+        if signed && !relation.hasDirection { return Color.other }
         return length < 0 ? Color.series[7] : Color.series[0]
     }
     var body: some View {
@@ -150,7 +152,7 @@ struct RelationCard: View {
     var body: some View {
         if let t = store.table, t.columns.count > 1 {
             let others = t.names.filter { $0 != column }
-            let other = picked ?? (others.first { $0 == target } ?? others[0])
+            let other = picked.flatMap { others.contains($0) ? $0 : nil } ?? (others.first { $0 == target } ?? others[0])
             // The column to predict always stands on the vertical axis.
             let x = column == target ? other : column, y = column == target ? column : other
             let classes = store.task == .classification, xc = t[x], yc = t[y], groupY = classes && y == target
@@ -161,7 +163,7 @@ struct RelationCard: View {
                     Spacer()
                 }
                 if let xc, let yc {
-                    Computed(key: "\(store.fileName ?? "")|\(t.rowCount)|\(x)|\(y)|\(groupY)", work: { PairStudy(xc, yc, groupY: groupY) }) { p in
+                    Computed(key: "\(store.loads)|\(x)|\(y)|\(groupY)", work: { PairStudy(xc, yc, groupY: groupY) }) { p in
                         VStack(alignment: .leading, spacing: 14) {
                             picture(p, x, y)
                             facts(p, x, y)
@@ -269,19 +271,19 @@ struct DataMapPanel: View {
     private var target: String? { store.task == .clustering ? nil : store.target }
     var body: some View {
         if let t = store.table {
-            let without = store.config.ignored.union(target.map { [$0] } ?? []), shade = color ?? target ?? ""
+            let without = store.config.ignored.union(target.map { [$0] } ?? []), shade = color.flatMap { $0.isEmpty || t[$0] != nil ? $0 : nil } ?? target ?? ""
             VStack(spacing: 0) {
                 TabBar(items: [(.pca, DataMap.Kind.pca.rawValue, "arrow.up.right"), (.tsne, DataMap.Kind.tsne.rawValue, "circle.hexagongrid")], selection: $kind)
                 PaneHeader(title: "Data Map", icon: "map", note: kind == .pca ? "Rows with similar numbers lie close together" : "Keeps neighbors together. Distances between groups mean little") {
                     Picker("Color", selection: Binding(get: { shade }, set: { color = $0 })) { Text("One Color").tag(""); ForEach(t.names, id: \.self) { Text($0).tag($0) } }.fixedSize().help("The column that colors the points")
                 }
                 Divider()
-                Screen {
-                    Computed(key: "\(kind.rawValue)|\(store.fileName ?? "")|\(t.rowCount)|\(without.sorted().joined(separator: "|"))", work: { [kind] in try DataMap(t, kind, without: without) }) { m in
+                GeometryReader { g in Screen {
+                    Computed(key: "\(kind.rawValue)|\(store.loads)|\(without.sorted().joined(separator: "|"))", work: { [kind] in try DataMap(t, kind, without: without) }) { m in
                         let c = t[shade], groups = c.map { !$0.isNumeric || (store.task == .classification && shade == target) } ?? true
                         let part = m.explained.prefix(2).map { " (\(Int((100 * $0).rounded()))%)" }
                         Card {
-                            PointChart(points: m.points(c, grouped: groups), style: .scatter, x: "Component 1" + (part.first ?? ""), y: "Component 2" + (part.count > 1 ? part[1] : ""), ramp: !groups, height: 430)
+                            PointChart(points: m.points(c, grouped: groups), style: .scatter, x: part.isEmpty ? "Dimension 1" : "Component 1" + part[0], y: part.isEmpty ? "Dimension 2" : "Component 2" + part[1], ramp: !groups, height: m.explained.isEmpty ? max(430, g.size.height - 145) : 430)
                             Text("Made from \(m.names.count) number columns\(target.map { ", without \($0)" } ?? ""). Showing \(m.spots.count.formatted()) of \(t.rowCount.formatted()) rows.").font(.caption).foregroundStyle(.secondary)
                         }
                         if !m.explained.isEmpty {
@@ -293,7 +295,7 @@ struct DataMapPanel: View {
                             }
                         }
                     }
-                }
+                } }
             }.background(Color.surface)
             .onChange(of: store.demoTab, initial: true) { if store.demoTab == 8 { kind = .pca } else if store.demoTab == 9 { kind = .tsne } }
         }
@@ -313,14 +315,14 @@ struct UnusualPanel: View {
             let without = store.config.ignored
             VStack(spacing: 0) {
                 TabBar(items: [(.forest, UnusualRows.Method.forest.rawValue, "tree"), (.local, UnusualRows.Method.local.rawValue, "circle.dotted.circle")], selection: $method)
-                Computed(key: "\(method.rawValue)|\(store.fileName ?? "")|\(t.rowCount)|\(without.sorted().joined(separator: "|"))", work: { [method] in try UnusualRows(t, method, without: without) }) { u in
+                Computed(key: "\(method.rawValue)|\(store.loads)|\(without.sorted().joined(separator: "|"))", work: { [method] in try UnusualRows(t, method, without: without) }) { u in
                     let found = u.table(t)
                     VStack(spacing: 0) {
                         PaneHeader(title: "Unusual Rows", icon: "exclamationmark.magnifyingglass", note: method == .forest ? "Rows that random cuts separate quickly. Ordinary rows score below 0.5" : "Rows in a thinner area than their neighbors. Ordinary rows score about 1") {
                             Button { store.export(found, name: "unusual rows") } label: { Label("Export", systemImage: "square.and.arrow.up") }.buttonStyle(IconStyle()).help("Save these rows as CSV or Excel").disabled(store.busy != nil)
                         }
                         Divider()
-                        DataGrid(table: found, fills: true, target: store.task == .clustering ? nil : store.target)
+                        DataGrid(table: found, fills: true, target: store.task == .clustering ? nil : store.target, wide: found.names[2])
                         Divider()
                         HStack {
                             Text("The \(u.entries.count.formatted()) most unusual of \(u.looked.formatted())\(u.looked < t.rowCount ? " random" : "") rows, from \(u.columns) number columns")

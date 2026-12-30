@@ -50,7 +50,8 @@ final class Store {
     }
 
     var section = Section.data
-    var table: EidoCore.Table?
+    var table: EidoCore.Table? { didSet { loads += 1 } }
+    private(set) var loads = 0       // tells results of one table from those of the next, even when the file has the same name
     var fileName: String?
     var task = TaskKind.regression {
         didSet {
