@@ -127,6 +127,7 @@ private struct AnalyzeBody: View {
 private struct PlotView: View {
     let e: Experiment, m: TrainedModel, plot: Plot
     static let height: CGFloat = 400        // every chart, so that nothing jumps when another one is chosen
+    static let full: CGFloat = height + 29  // with the row for the table button, which some views do not have
     @State private var positive: Int?
     @State private var param = ""
     private var groups: [String] { e.objective.isClassification ? e.yTrain.map { e.classes[Int($0)] } : tertiles }
@@ -209,7 +210,7 @@ private struct ConfusionView: View {
                     hover = classes.indices.contains(i) && classes.indices.contains(j) ? Spot(row: i, col: j, at: p) : nil
                 }
         }
-        .frame(height: max(PlotView.height, top + n * 22))
+        .frame(height: max(PlotView.full, top + n * 22))
         .accessibilityElement().accessibilityLabel("Confusion matrix. " + classes.indices.prefix(20).map { "\(classes[$0]): \(counts[$0][$0]) of \(counts[$0].reduce(0, +)) right" }.joined(separator: ", "))
     }
     private func draw(_ c: GraphicsContext, _ cell: CGSize, _ left: CGFloat, _ top: CGFloat) {
@@ -227,7 +228,7 @@ private struct ConfusionView: View {
         for i in classes.indices {
             let y = top + cell.height * CGFloat(i), x = left + cell.width * CGFloat(i)
             c.draw(label(classes[i], left - 28, hover?.row == i), at: CGPoint(x: left - 8, y: y + cell.height / 2), anchor: .trailing)
-            c.draw(label(classes[i], cell.width - 2, hover?.col == i), at: CGPoint(x: x + cell.width / 2, y: top - 5), anchor: .bottom)
+            c.draw(label(classes[i], cell.width - 8, hover?.col == i), at: CGPoint(x: x + cell.width / 2, y: top - 5), anchor: .bottom)
             for j in classes.indices {
                 let v = share(i, j), box = CGRect(x: left + cell.width * CGFloat(j), y: y, width: cell.width - gap, height: cell.height - gap), path = Path(roundedRect: box, cornerRadius: min(8, cell.height / 6))
                 // Right answers are blue and mistakes red, both stronger with the share of the class.
@@ -241,7 +242,7 @@ private struct ConfusionView: View {
     private func readout(_ h: Spot, _ size: CGSize) -> some View {
         let n = counts[h.row][h.col], all = counts[h.row].reduce(0, +)
         return Readout(title: h.row == h.col ? "\(classes[h.row]), predicted correctly" : "\(classes[h.row]), predicted as \(classes[h.col])", lines: ["\(n.formatted()) of \(all.formatted()) rows (\(String(format: "%.1f", 100 * share(h.row, h.col)))%)"])
-            .lineLimit(1).frame(width: 250, alignment: .leading)
+            .lineLimit(1).frame(width: 250, alignment: h.at.x + 266 > size.width ? .trailing : .leading)
             .offset(x: h.at.x + 266 > size.width ? h.at.x - 260 : h.at.x + 14, y: h.at.y + 64 > size.height ? h.at.y - 58 : h.at.y + 14).allowsHitTesting(false)
     }
 }
@@ -250,12 +251,12 @@ private struct ReportView: View {
     struct Row: Identifiable { let id: Int; let name: String; let precision: Double, recall: Double, f1: Double; let count: Int }
     let rows: [Row]
     var body: some View {
-        let head: CGFloat = 28, height = max(30, (PlotView.height - head) / CGFloat(max(1, rows.count)))
+        let head: CGFloat = 28, height = max(30, (PlotView.full - head) / CGFloat(max(1, rows.count)))
         VStack(spacing: 0) {
             line { Text("Class") } bars: { k in Text(["Precision", "Recall", "F1"][k]).frame(maxWidth: .infinity, alignment: .leading) } end: { Text("Rows") }
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(height: head)
             ForEach(rows) { r in
-                line { Text(r.name).lineLimit(2).help(r.name) } bars: { k in bar([r.precision, r.recall, r.f1][k], Color.series[k], min(28, max(10, height * 0.3))) } end: { Text(r.count.formatted()).monospacedDigit().foregroundStyle(.secondary) }
+                line { Text(r.name).lineLimit(2).help(r.name) } bars: { k in bar([r.precision, r.recall, r.f1][k], Color.series[k], min(28, max(10, height * 0.3)), above: height >= 56) } end: { Text(r.count.formatted()).monospacedDigit().foregroundStyle(.secondary) }
                     .frame(height: height).overlay(alignment: .top) { Divider() }
                     .accessibilityElement().accessibilityLabel("\(r.name): precision \(short(r.precision, 3)), recall \(short(r.recall, 3)), F1 \(short(r.f1, 3)), \(r.count) rows")
             }
@@ -263,21 +264,26 @@ private struct ReportView: View {
     }
     private func line<A: View, B: View, C: View>(@ViewBuilder name: () -> A, @ViewBuilder bars: @escaping (Int) -> B, @ViewBuilder end: () -> C) -> some View {
         HStack(spacing: 20) {
-            name().frame(width: 110, alignment: .leading)
+            name().frame(width: min(110, max(40, CGFloat(rows.map(\.name.count).max() ?? 0) * 7.5)), alignment: .leading)
             ForEach(0..<3, id: \.self) { bars($0) }
             end().frame(width: 60, alignment: .trailing)
         }
     }
-    private func bar(_ v: Double, _ color: Color, _ thick: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.05))
-                    RoundedRectangle(cornerRadius: 4).fill(color).frame(width: v > 0 ? max(2, g.size.width * CGFloat(min(1, v))) : 0)
-                }.frame(height: thick).frame(maxHeight: .infinity)
-            }
-            Text(v.isFinite ? String(format: "%.3f", v) : "–").monospacedDigit().frame(width: 44, alignment: .trailing)
+    /// The number stands above the bar where the row is tall enough, which leaves more room for the bar.
+    private func bar(_ v: Double, _ color: Color, _ thick: CGFloat, above: Bool) -> some View {
+        let value = Text(v.isFinite ? String(format: "%.3f", v) : "–").monospacedDigit()
+        return HStack(spacing: 8) {
+            if above { VStack(alignment: .leading, spacing: 4) { value; track(v, color, thick).frame(height: thick) } }
+            else { track(v, color, thick); value.frame(width: 44, alignment: .trailing) }
         }.frame(maxWidth: .infinity)
+    }
+    private func track(_ v: Double, _ color: Color, _ thick: CGFloat) -> some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.05))
+                RoundedRectangle(cornerRadius: 4).fill(color).frame(width: v > 0 ? max(2, g.size.width * CGFloat(min(1, v))) : 0)
+            }.frame(height: thick).frame(maxHeight: .infinity)
+        }
     }
 }
 private struct BoundaryView: View {
