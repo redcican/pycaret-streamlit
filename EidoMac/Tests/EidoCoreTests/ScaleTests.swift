@@ -118,6 +118,15 @@ final class ScaleTests: XCTestCase {
         }
     }
 
+    /// Two copies of a column split equally well. Which one comes first in the file must not decide.
+    func testTiesDoNotFavorTheFirstColumn() {
+        let (X, y) = data(300, 2), Z = Matrix(rows: 300, cols: 2, data: (0..<300).flatMap { [X[$0, 0], X[$0, 0]] })
+        let g = TreeGrower(binned: BinnedMatrix(Z), options: GrowOptions()), rows = (0..<300).map { Int32($0) }, s = RowStats.of(y, .regression, nil)
+        let used = g.grow(rows: rows, stats: s, seed: 3).feature.filter { $0 >= 0 }, share = Double(used.filter { $0 == 0 }.count) / Double(used.count)
+        XCTAssertEqual(share, 0.5, accuracy: 0.15)
+        XCTAssertEqual(g.grow(rows: rows, stats: s, seed: 3).feature.filter { $0 >= 0 }, used)
+    }
+
     func testPairwiseDistancesAndLanes() {
         let (X, _) = data(700, 3), D = pairwiseSquared(X, X.selectRows(Array(0..<333)))
         for (i, j) in [(0, 0), (699, 332), (255, 256), (412, 7)] { XCTAssertEqual(D[i, j], (0..<3).reduce(0) { $0 + pow(X[i, $1] - X[j, $1], 2) }, accuracy: 1e-12) }

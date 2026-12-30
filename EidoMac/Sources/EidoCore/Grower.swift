@@ -284,19 +284,27 @@ final class TreeGrower {
             while b < 256 { let q = h + b * W; for k in 0..<W { q[k] = 0 }; b = following(b + 1) }
         }
     }
+    /// Many columns split a small node equally well, and the first one seen wins. In file order the same columns would win every time.
+    private func shuffle() {
+        let p = binned.p
+        for j in 0..<p { order[j] = j }
+        for i in 0..<p { let o = i + rng.int(p - i), j = order[o]; order[o] = order[i]; order[i] = j }
+    }
     private func bestSplit(_ node: Int, _ start: Int, _ end: Int, _ hist: Cell?) -> Split {
         var best = Split()
         let n = end - start
         sums.withUnsafeMutableBufferPointer { s in
             let t = s.baseAddress! + node * W, parent = score(t)
             if let hist {
-                for j in 0..<binned.p { scan(j, hist + binned.offsets[j] * W, t, parent, &best) }
+                shuffle()
+                for i in 0..<binned.p { let j = order[i]; scan(j, hist + binned.offsets[j] * W, t, parent, &best) }
                 return
             }
             lineUp(start, end)
             let sparse = n < sparseBelow
             if sparse && options.featureFraction >= 1 && !options.randomThresholds {
-                for j in 0..<binned.p where !binned.edges[j].isEmpty { scanSparse(j, start, n, t, parent, &best) }
+                shuffle()
+                for i in 0..<binned.p where !binned.edges[order[i]].isEmpty { scanSparse(order[i], start, n, t, parent, &best) }
                 return
             }
             let p = binned.p, want = max(1, Int((Double(p) * options.featureFraction).rounded()))

@@ -197,7 +197,8 @@ final class EngineTests: XCTestCase {
             let a = Recipe.single("dt", ["max_depth": 4]), b = Recipe.single("ridge", [:])
             for r in [Recipe.bagging(a, count: 10), .boosting(a, count: 10), .blend([a, b], weights: [2, 1]), .stack([a, b], meta: b, passthrough: true)] {
                 let cv = try e.crossValidate(r)
-                XCTAssertGreaterThan(cv.mean[k]!, 0.3, r.title(e.objective))
+                // Guessing gives about 0 for R² and 0.33 for accuracy. This split of Elongation is a hard one, most give R² near 0.55.
+                XCTAssertGreaterThan(cv.mean[k]!, k == "R2" ? 0.2 : 0.8, r.title(e.objective))
                 let m = try e.train(r, cv: cv)
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 defer { try? FileManager.default.removeItem(at: url) }
