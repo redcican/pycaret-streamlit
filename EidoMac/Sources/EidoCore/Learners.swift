@@ -367,7 +367,7 @@ enum Learners {
                 let d = v - old
                 if abs(d) > 1e-12 {
                     a[i] = v
-                    Q.data.withUnsafeBufferPointer { qp in let row = qp.baseAddress! + i * n; for k in 0..<n { f[k] += d * row[k] } }
+                    Q.data.withUnsafeBufferPointer { qp in f.withUnsafeMutableBufferPointer { f in let row = qp.baseAddress! + i * n; for k in 0..<n { f[k] += d * row[k] } } }
                     change = max(change, abs(d))
                 }
             }
@@ -384,13 +384,17 @@ enum Learners {
     }
     static func rbf(_ X: Matrix, _ gamma: Double) -> Matrix {
         var k = pairwiseSquared(X, X)
-        for i in k.data.indices { k.data[i] = exp(-gamma * k.data[i]) }
+        let n = k.rows, w = k.cols
+        k.data.withUnsafeMutableBufferPointer { d in
+            guard let d = d.baseAddress else { return }
+            DispatchQueue.concurrentPerform(iterations: n) { i in let r = d + i * w; for j in 0..<w { r[j] = exp(-gamma * r[j]) } }
+        }
         return k
     }
     static func supportVector(_ X: Matrix, _ y: [Double], _ obj: Objective, C: Double, gammaFactor: Double, epsilon: Double, seed: Int) -> FittedModel {
         let gamma = defaultGamma(X, gammaFactor)
         var Q = rbf(X, gamma)
-        for i in Q.data.indices { Q.data[i] += 1 }      // the constant kernel term is the bias
+        Q.data.withUnsafeMutableBufferPointer { for i in $0.indices { $0[i] += 1 } }      // the constant kernel term is the bias
         guard case .classification(let classes) = obj else {
             let a = dualDescent(Q, y, C: C, epsilon: epsilon, seed: seed)
             return compact(X, column(a), [a.reduce(0, +)], gamma, [], .identity)
@@ -444,7 +448,7 @@ enum Learners {
     static func gaussianProcess(_ X: Matrix, _ y: [Double], classes: Int, gammaFactor: Double, variance: Double) -> FittedModel {
         let gamma = defaultGamma(X, gammaFactor), n = X.rows
         var K = rbf(X, gamma)
-        for i in K.data.indices { K.data[i] *= variance }
+        K.data.withUnsafeMutableBufferPointer { for i in $0.indices { $0[i] *= variance } }
         let heads = classes == 2 ? [1] : Array(0..<classes)
         let duals = parallelMap(heads.count) { h -> [Double] in
             let t = y.map { Int($0) == heads[h] ? 1.0 : 0.0 }
@@ -453,7 +457,7 @@ enum Learners {
                 if Stop.requested { break }
                 let p = f.map { sigmoid($0) }, s = p.map { max($0 * (1 - $0), 1e-10).squareRoot() }
                 var B = K
-                for i in 0..<n { for j in 0..<n { B[i, j] *= s[i] * s[j] }; B[i, i] += 1 }
+                B.data.withUnsafeMutableBufferPointer { b in s.withUnsafeBufferPointer { s in for i in 0..<n { let u = s[i]; for j in 0..<n { b[i * n + j] *= u * s[j] }; b[i * n + i] += 1 } } }
                 let b = (0..<n).map { s[$0] * s[$0] * f[$0] + t[$0] - p[$0] }
                 let Kb = K.times(column(b)).data
                 let z = LinAlg.solveSPD(B, column((0..<n).map { s[$0] * Kb[$0] })).data

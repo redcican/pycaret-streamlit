@@ -63,12 +63,21 @@ public enum Explainer {
         let single = t.base.count == 1, out = single ? 0 : k, sign = single && o.isClassification && k == 0 ? -1.0 : 1.0
         var base = t.base[out]
         for (i, tr) in t.trees.enumerated() where tr.outputs > 1 || t.outputIndex[i] == out { base += t.weights[i] * expected(tr, 0, tr.outputs > 1 ? out : 0) }
+        let deepest = t.trees.map(\.depth).max() ?? 0
         let rows = parallelMap(X.rows) { i -> [Double] in
             var phi = [Double](repeating: 0, count: X.cols)
-            let x = X.row(i)
-            for (q, tr) in t.trees.enumerated() where tr.outputs > 1 || t.outputIndex[q] == out {
-                walk(tr, 0, x, [], 1, 1, -1, tr.outputs > 1 ? out : 0, t.weights[q] * sign, &phi)
-            }
+            let x = X.row(i), room = (deepest + 3) * (deepest + 4)
+            withUnsafeTemporaryAllocation(of: PathItem.self, capacity: room) { path in phi.withUnsafeMutableBufferPointer { phi in x.withUnsafeBufferPointer { x in
+                for (q, tr) in t.trees.enumerated() where tr.outputs > 1 || t.outputIndex[q] == out {
+                    if Stop.requested { return }
+                    tr.feature.withUnsafeBufferPointer { f in tr.threshold.withUnsafeBufferPointer { th in tr.left.withUnsafeBufferPointer { l in tr.right.withUnsafeBufferPointer { r in
+                        tr.cover.withUnsafeBufferPointer { c in tr.values.withUnsafeBufferPointer { v in
+                            Walker(feature: f.baseAddress!, threshold: th.baseAddress!, left: l.baseAddress!, right: r.baseAddress!, cover: c.baseAddress!, values: v.baseAddress!, outputs: tr.outputs,
+                                   x: x.baseAddress!, phi: phi.baseAddress!, k: tr.outputs > 1 ? out : 0, scale: t.weights[q] * sign).walk(0, path.baseAddress!, 0, 1, 1, -1)
+                        } }
+                    } } } }
+                }
+            } } }
             return phi
         }
         return Explanation(features: names, base: base * sign, values: Matrix(rows: X.rows, cols: X.cols, data: Array(rows.joined())), inputs: X, exact: true,
@@ -79,31 +88,54 @@ public enum Explainer {
         let l = Int(t.left[n]), r = Int(t.right[n]), c = t.cover[l] + t.cover[r]
         return c > 0 ? (t.cover[l] * expected(t, l, k) + t.cover[r] * expected(t, r, k)) / c : 0
     }
-    /// Path-dependent TreeSHAP (Lundberg et al., 2020, algorithm 2).
-    private static func walk(_ t: Tree, _ n: Int, _ x: [Double], _ parent: [PathItem], _ pz: Double, _ po: Double, _ pd: Int, _ k: Int, _ scale: Double, _ phi: inout [Double]) {
-        var m = parent
-        m.append(PathItem(d: pd, z: pz, o: po, w: m.isEmpty ? 1 : 0))
-        let len = Double(m.count)
-        for i in stride(from: m.count - 2, through: 0, by: -1) {
-            m[i + 1].w += po * m[i].w * Double(i + 1) / len
-            m[i].w = pz * m[i].w * (len - Double(i) - 1) / len
+    /// Path-dependent TreeSHAP (Lundberg et al., 2020, algorithm 2). Features the row does not follow all get the same share
+    /// at a leaf, which is worked out once (Yang, 2021). Every level keeps its copy of the path in one piece of memory.
+    private struct Walker {
+        let feature: UnsafePointer<Int32>, threshold: UnsafePointer<Double>, left: UnsafePointer<Int32>, right: UnsafePointer<Int32>
+        let cover: UnsafePointer<Double>, values: UnsafePointer<Double>, outputs: Int
+        let x: UnsafePointer<Double>, phi: UnsafeMutablePointer<Double>, k: Int, scale: Double
+
+        func walk(_ n: Int, _ m: UnsafeMutablePointer<PathItem>, _ parents: Int, _ pz: Double, _ po: Double, _ pd: Int) {
+            (m + parents).initialize(to: PathItem(d: pd, z: pz, o: po, w: parents == 0 ? 1 : 0))
+            var count = parents + 1
+            let len = Double(count)
+            for i in stride(from: count - 2, through: 0, by: -1) {
+                m[i + 1].w += po * m[i].w * Double(i + 1) / len
+                m[i].w = pz * m[i].w * (len - Double(i) - 1) / len
+            }
+            if feature[n] < 0 {
+                let v = values[n * outputs + k] * scale, l = count - 1
+                if v == 0 || l == 0 { return }
+                var cold = 0.0
+                for j in 0..<l { cold += m[j].w / Double(l - j) }
+                cold *= -Double(l + 1) * v
+                for i in 1...l {
+                    let o = m[i].o, z = m[i].z
+                    if o == 0 { if z != 0 { phi[m[i].d] += cold }; continue }
+                    var rest = m[l].w, s = 0.0
+                    for j in stride(from: l - 1, through: 0, by: -1) {
+                        let t = rest / (Double(j + 1) * o)
+                        s += t
+                        rest = m[j].w - t * z * Double(l - j)
+                    }
+                    phi[m[i].d] += s * Double(l + 1) * (o - z) * v
+                }
+                return
+            }
+            let f = Int(feature[n]), l = Int(left[n]), r = Int(right[n])
+            let (hot, cold) = x[f] <= threshold[n] ? (l, r) : (r, l)
+            var iz = 1.0, io = 1.0, q = 1
+            while q < count && m[q].d != f { q += 1 }
+            if q < count { iz = m[q].z; io = m[q].o; Explainer.unwind(m, count, q); count -= 1 }
+            let c = cover[l] + cover[r]
+            if c <= 0 { return }
+            let next = m + count + 1
+            if cover[hot] > 0 || io > 0 { next.initialize(from: m, count: count); walk(hot, next, count, iz * cover[hot] / c, io, f) }
+            if cover[cold] > 0 { next.initialize(from: m, count: count); walk(cold, next, count, iz * cover[cold] / c, 0, f) }
         }
-        if t.feature[n] < 0 {
-            let v = t.values[n * t.outputs + k] * scale
-            for i in 1..<max(1, m.count) { phi[m[i].d] += unwoundSum(m, i) * (m[i].o - m[i].z) * v }
-            return
-        }
-        let f = Int(t.feature[n]), l = Int(t.left[n]), r = Int(t.right[n])
-        let (hot, cold) = x[f] <= t.threshold[n] ? (l, r) : (r, l)
-        var iz = 1.0, io = 1.0
-        if let q = m.indices.dropFirst().first(where: { m[$0].d == f }) { iz = m[q].z; io = m[q].o; unwind(&m, q) }
-        let c = t.cover[l] + t.cover[r]
-        if c <= 0 { return }
-        if t.cover[hot] > 0 || io > 0 { walk(t, hot, x, m, iz * t.cover[hot] / c, io, f, k, scale, &phi) }
-        if t.cover[cold] > 0 { walk(t, cold, x, m, iz * t.cover[cold] / c, 0, f, k, scale, &phi) }
     }
-    private static func unwind(_ m: inout [PathItem], _ i: Int) {
-        let l = m.count - 1, o = m[i].o, z = m[i].z
+    private static func unwind(_ m: UnsafeMutablePointer<PathItem>, _ count: Int, _ i: Int) {
+        let l = count - 1, o = m[i].o, z = m[i].z
         var n = m[l].w
         for j in stride(from: l - 1, through: 0, by: -1) {
             if o != 0 {
@@ -113,18 +145,11 @@ public enum Explainer {
             } else { m[j].w = m[j].w * Double(l + 1) / (z * Double(l - j)) }
         }
         for j in i..<l { m[j].d = m[j + 1].d; m[j].z = m[j + 1].z; m[j].o = m[j + 1].o }
-        m.removeLast()
     }
-    private static func unwoundSum(_ m: [PathItem], _ i: Int) -> Double {
-        let l = m.count - 1, o = m[i].o, z = m[i].z
-        var n = m[l].w, s = 0.0
-        for j in stride(from: l - 1, through: 0, by: -1) {
-            if o != 0 {
-                let t = n * Double(l + 1) / (Double(j + 1) * o)
-                s += t
-                n = m[j].w - t * z * Double(l - j) / Double(l + 1)
-            } else if z != 0 { s += m[j].w * Double(l + 1) / (z * Double(l - j)) }
-        }
-        return s
+    /// How many rows an explanation covers. Every row visits every leaf, so large forests get fewer.
+    public static func rowLimit(_ m: TrainedModel) -> Int {
+        guard case .trees(let t) = m.model, t.combine == .sum else { return 200 }
+        let leaves = t.trees.reduce(0) { $0 + $1.feature.count / 2 + 1 }
+        return max(40, min(200, 60_000_000 / max(1, leaves)))
     }
 }

@@ -44,14 +44,25 @@ public struct Matrix: Codable, Sendable, Equatable {
     }
     public init(columns: [[Double]], rows: Int) {
         self.init(rows: rows, cols: columns.count)
-        for (j, c) in columns.enumerated() { for i in 0..<rows { data[i * cols + j] = c[i] } }
+        let p = cols
+        data.withUnsafeMutableBufferPointer { d in
+            // Blocks of rows keep the part being written in the cache.
+            for lo in stride(from: 0, to: rows, by: 512) {
+                for (j, c) in columns.enumerated() { c.withUnsafeBufferPointer { c in for i in lo..<min(rows, lo + 512) { d[i * p + j] = c[i] } } }
+            }
+        }
     }
     public subscript(_ i: Int, _ j: Int) -> Double {
         @inline(__always) get { data[i * cols + j] }
         @inline(__always) set { data[i * cols + j] = newValue }
     }
     public func row(_ i: Int) -> [Double] { Array(data[(i * cols)..<((i + 1) * cols)]) }
-    public func column(_ j: Int) -> [Double] { (0..<rows).map { data[$0 * cols + j] } }
+    public func column(_ j: Int) -> [Double] {
+        [Double](unsafeUninitializedCapacity: rows) { out, count in
+            data.withUnsafeBufferPointer { d in for i in 0..<rows { (out.baseAddress! + i).initialize(to: d[i * cols + j]) } }
+            count = rows
+        }
+    }
 
     public func selectRows(_ idx: [Int]) -> Matrix {
         var out = [Double](); out.reserveCapacity(idx.count * cols)
@@ -60,7 +71,10 @@ public struct Matrix: Codable, Sendable, Equatable {
     }
     public func selectCols(_ idx: [Int]) -> Matrix {
         var m = Matrix(rows: rows, cols: idx.count)
-        for i in 0..<rows { for (k, j) in idx.enumerated() { m.data[i * idx.count + k] = data[i * cols + j] } }
+        let n = idx.count
+        m.data.withUnsafeMutableBufferPointer { o in data.withUnsafeBufferPointer { d in idx.withUnsafeBufferPointer { idx in
+            for i in 0..<rows { for k in 0..<n { o[i * n + k] = d[i * cols + idx[k]] } }
+        } } }
         return m
     }
     public func appendingColumns(_ o: Matrix) -> Matrix {
@@ -77,7 +91,11 @@ public struct Matrix: Codable, Sendable, Equatable {
     }
     public var transposed: Matrix {
         var t = Matrix(rows: cols, cols: rows)
-        for i in 0..<rows { for j in 0..<cols { t.data[j * rows + i] = data[i * cols + j] } }
+        t.data.withUnsafeMutableBufferPointer { o in data.withUnsafeBufferPointer { d in
+            for a in stride(from: 0, to: rows, by: 64) { for b in stride(from: 0, to: cols, by: 64) {
+                for i in a..<min(rows, a + 64) { for j in b..<min(cols, b + 64) { o[j * rows + i] = d[i * cols + j] } }
+            } }
+        } }
         return t
     }
     public func times(_ b: Matrix) -> Matrix {
@@ -94,20 +112,37 @@ public struct Matrix: Codable, Sendable, Equatable {
         #endif
         return c
     }
+    /// This matrix turned on its side, times `b`, or this matrix times `b` turned on its side.
+    func times(_ b: Matrix, flipSelf: Bool = false, flipOther: Bool = false) -> Matrix {
+        #if canImport(Accelerate)
+        let m = flipSelf ? cols : rows, inner = flipSelf ? rows : cols, k = flipOther ? b.rows : b.cols
+        precondition(inner == (flipOther ? b.cols : b.rows))
+        var c = Matrix(rows: m, cols: k)
+        if m == 0 || inner == 0 || k == 0 { return c }
+        cblas_dgemm(CblasRowMajor, flipSelf ? CblasTrans : CblasNoTrans, flipOther ? CblasTrans : CblasNoTrans, Int32(m), Int32(k), Int32(inner), 1, data, Int32(cols), b.data, Int32(b.cols), 0, &c.data, Int32(k))
+        return c
+        #else
+        return (flipSelf ? transposed : self).times(flipOther ? b.transposed : b)
+        #endif
+    }
     public var columnMeans: [Double] {
         var m = [Double](repeating: 0, count: cols)
-        for i in 0..<rows { for j in 0..<cols { m[j] += data[i * cols + j] } }
+        m.withUnsafeMutableBufferPointer { m in data.withUnsafeBufferPointer { d in for i in 0..<rows { for j in 0..<cols { m[j] += d[i * cols + j] } } } }
         return m.map { $0 / Double(max(1, rows)) }
     }
     /// Population standard deviations, with 1 for constant columns.
     public func columnScales(means: [Double]) -> [Double] {
         var s = [Double](repeating: 0, count: cols)
-        for i in 0..<rows { for j in 0..<cols { let d = data[i * cols + j] - means[j]; s[j] += d * d } }
+        s.withUnsafeMutableBufferPointer { s in data.withUnsafeBufferPointer { x in means.withUnsafeBufferPointer { m in
+            for i in 0..<rows { for j in 0..<cols { let d = x[i * cols + j] - m[j]; s[j] += d * d } }
+        } } }
         return s.map { let v = ($0 / Double(max(1, rows))).squareRoot(); return v > 1e-12 ? v : 1 }
     }
     public func standardized(_ mean: [Double], _ scale: [Double]) -> Matrix {
         var m = self
-        for i in 0..<rows { for j in 0..<cols { m.data[i * cols + j] = (data[i * cols + j] - mean[j]) / scale[j] } }
+        m.data.withUnsafeMutableBufferPointer { o in mean.withUnsafeBufferPointer { a in scale.withUnsafeBufferPointer { s in
+            for i in 0..<rows { for j in 0..<cols { o[i * cols + j] = (o[i * cols + j] - a[j]) / s[j] } }
+        } } }
         return m
     }
 }
@@ -200,6 +235,17 @@ enum LinAlg {
     /// Lower Cholesky factor, or nil when the matrix is not positive definite.
     static func cholesky(_ a: Matrix) -> Matrix? {
         let n = a.rows
+        if n == 0 { return a }
+        #if canImport(Accelerate)
+        if n > 16 {
+            // LAPACK stores columns, so the upper triangle it fills is our lower one.
+            var f = a, order = __CLPK_integer(n), lead = order, info = __CLPK_integer(0), part = Int8(UInt8(ascii: "U"))
+            f.data.withUnsafeMutableBufferPointer { _ = dpotrf_(&part, &order, $0.baseAddress!, &lead, &info) }
+            if info != 0 { return nil }
+            f.data.withUnsafeMutableBufferPointer { d in for i in 0..<n { for j in (i + 1)..<max(n, i + 1) { d[i * n + j] = 0 } } }
+            return f
+        }
+        #endif
         var l = Matrix(rows: n, cols: n)
         let ok = l.data.withUnsafeMutableBufferPointer { lp -> Bool in
             guard let L = lp.baseAddress else { return true }
@@ -219,6 +265,15 @@ enum LinAlg {
     static func solve(cholesky l: Matrix, _ b: Matrix) -> Matrix {
         let n = l.rows, k = b.cols
         var x = b
+        #if canImport(Accelerate)
+        if n > 16 {
+            l.data.withUnsafeBufferPointer { a in x.data.withUnsafeMutableBufferPointer { b in
+                cblas_dtrsm(CblasRowMajor, CblasLeft, CblasLower, CblasNoTrans, CblasNonUnit, Int32(n), Int32(k), 1, a.baseAddress!, Int32(n), b.baseAddress!, Int32(k))
+                cblas_dtrsm(CblasRowMajor, CblasLeft, CblasLower, CblasTrans, CblasNonUnit, Int32(n), Int32(k), 1, a.baseAddress!, Int32(n), b.baseAddress!, Int32(k))
+            } }
+            return x
+        }
+        #endif
         for i in 0..<n {
             for j in 0..<i {
                 let v = l.data[i * n + j]

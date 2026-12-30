@@ -105,10 +105,19 @@ final class Store {
 
     var current: ModelEntry? { models.first { $0.id == currentID } }
     var objective: Objective? { experiment?.objective }
-    var defaultMetric: Metric { task == .classification ? Metric.classification[0] : Metric.regression[0] }
+    /// The share of the most common class, when it is so large that accuracy would reward always guessing it.
+    var unevenShare: Double? {
+        guard let e = experiment, e.objective.isClassification else { return nil }
+        var n = [Double](repeating: 0, count: e.classes.count)
+        for v in e.yTrain { n[Int(v)] += 1 }
+        let top = (n.max() ?? 0) / Double(max(1, e.yTrain.count))
+        return top >= 0.75 ? top : nil
+    }
+    private(set) var uneven: Double?        // the same, worked out once for each preparation
+    var defaultMetric: Metric { task == .classification ? Metric.classification[uneven == nil ? 0 : 1] : Metric.regression[0] }
     /// The metric chosen for ranking, or the usual one for the task.
     var rankMetric: Metric { (objective.map(Metric.all(for:)) ?? []).first { $0.id == options.metric } ?? defaultMetric }
-    var canBlend: Bool { busy == nil && blendable.count > 1 }
+    var canBlend: Bool { busy == nil && !stale && blendable.count > 1 }
     /// The steps that make sense for the task.
     var steps: [Section] { Section.allCases.filter { $0 != .design || task == .regression } }
     var stepGroups: [(String, [Section])] { [("Data", [.data, .explore, .prepare]), ("Model", [.train, .analyze]), ("Use", steps.filter { $0 == .predict || $0 == .design })] }
@@ -164,6 +173,8 @@ final class Store {
     }
     func choose(task kind: TaskKind) {
         guard kind != task, mayClear("Switch to \(kind.rawValue.lowercased())?") else { return }
+        // The answer to predict would shape the clusters if it stayed among the inputs.
+        if kind == .clustering { config.ignored.insert(target) } else if task == .clustering { config.ignored.remove(target) }
         task = kind
     }
     /// A number can be a class as well, but text can never be a regression target.
@@ -245,7 +256,7 @@ final class Store {
             kind == .clustering ? (nil, try ClusterStudy(table: table, config: c)) : (try Experiment(table: table, target: t, classification: kind == .classification, config: c), nil)
         }) { [self] r in
             experiment?.releaseFolds()          // models trained with it stay, and large files need the room
-            experiment = r.0; study = r.1; prepared = c
+            experiment = r.0; study = r.1; prepared = c; uneven = unevenShare
             leaderboard = []; baseline = nil; trials = []; clusters = nil; clusterTuning = []
             after?()
         }

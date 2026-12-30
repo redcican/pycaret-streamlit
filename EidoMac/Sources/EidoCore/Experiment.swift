@@ -107,7 +107,8 @@ enum Folds {
         var rng = SeededRandom(seed), out = [[Int]](repeating: [], count: k)
         if strategy == .group, let groups {
             // Roughly the largest groups first, always into the emptiest fold. The jitter lets another seed give other folds.
-            let sized = Dictionary(grouping: 0..<n, by: { groups[$0] }).sorted { $0.key < $1.key }.map { (rows: $0.value, rank: Double($0.value.count) * (0.75 + 0.5 * rng.uniform())) }
+            let members = Dictionary(grouping: 0..<n, by: { groups[$0] }).sorted { $0.key < $1.key }
+            let sized = members.map { m -> (rows: [Int], rank: Double) in (m.value, Double(m.value.count) * (0.75 + 0.5 * rng.uniform())) }
             for g in sized.sorted(by: { $0.rank > $1.rank }) {
                 out[out.indices.min { out[$0].count < out[$1].count }!] += g.rows
             }
@@ -178,7 +179,22 @@ public struct TuneOptions: Sendable {
 
 public final class Experiment: @unchecked Sendable {
     /// `train` and `rows` are positions in trainRows. The target scaler is fitted on this fold's training rows only.
-    struct Fold { let X: Matrix; let y: [Double]; let groups: [String]?; let V: Matrix; let train: [Int]; let rows: [Int]; let prep: Preprocessor; let scaler: TargetScaler }
+    struct Fold {
+        let X: Matrix; let y: [Double]; let groups: [String]?; let V: Matrix; let train: [Int]; let rows: [Int]; let prep: Preprocessor; let scaler: TargetScaler
+        /// The same fold with a random part of its rows. `train` keeps the full list, which only tells how large the fold is.
+        func sample(train a: Int, validate b: Int, _ o: Objective) -> Fold {
+            if X.rows <= a && rows.count <= b { return self }
+            var rng = SeededRandom(17)
+            func pick(_ n: Int, _ k: Int) -> [Int] { n <= k ? Array(0..<n) : Array(0..<n).shuffled(using: &rng).prefix(k).sorted() }
+            var i = pick(X.rows, a); let v = pick(rows.count, b)
+            Recipe.coverClasses(&i, y, o)
+            return Fold(X: X.selectRows(i), y: i.map { y[$0] }, groups: groups.map { g in i.map { g[$0] } }, V: V.selectRows(v), train: train, rows: v.map { rows[$0] }, prep: prep, scaler: scaler)
+        }
+    }
+    /// Folds for charts that train a model many times: fewer on larger files, and with a part of the rows on very large ones.
+    func curveFolds() throws -> [Fold] {
+        try folds(trainRows.count > 2000 ? min(3, scheme.folds) : min(5, scheme.folds)).map { $0.sample(train: Experiment.searchRows, validate: Experiment.searchRows / 2, objective) }
+    }
 
     public let target: String
     public let objective: Objective
@@ -321,9 +337,13 @@ public final class Experiment: @unchecked Sendable {
     }
 
     private func run(_ r: Recipe, _ fs: [Fold]) throws -> [(Fold, Matrix, Scores)] {
-        let parts = parallelMap(fs.count, lanes: lanes) { i -> Result<(Fold, Matrix, Scores), Error> in Result {
+        try evaluate(fs.map { (r, $0) }).map { try $0.get() }
+    }
+    /// Trains and scores every pair of a recipe and a fold, as many side by side as memory allows.
+    private func evaluate(_ jobs: [(Recipe, Fold)]) -> [Result<(Fold, Matrix, Scores), Error>] {
+        parallelMap(jobs.count, lanes: lanes) { i in Result {
             try Stop.check()
-            let f = fs[i]
+            let (r, f) = jobs[i]
             if case .classification(let K) = self.objective, Set(f.y).count < K {
                 throw EidoError("A fold is missing a class. Use stratified folds or fewer folds.")
             }
@@ -335,7 +355,6 @@ public final class Experiment: @unchecked Sendable {
             if self.scaler.kind != .none { p = Matrix(rows: p.rows, cols: 1, data: real.data.map(self.scaler.forward)) }
             return (f, p, score)
         } }
-        return try parts.map { try $0.get() }
     }
 
     /// Folds and repeats used when no fold count is asked for.
@@ -389,7 +408,11 @@ public final class Experiment: @unchecked Sendable {
 
     public func compare(_ ids: [String]? = nil, folds: Int? = nil, crossValidation: Bool = true, onRow: (LeaderboardRow) -> Void) throws {
         if crossValidation { _ = try self.folds(folds ?? scheme.folds) }
-        for a in Catalog.algorithms(for: objective) where ids?.contains(a.id) ?? true {
+        // Quick models first, so that the first results are there at once.
+        let slow = ["dt", "ada", "gbr", "xgboost", "lightgbm", "svm", "kr", "rbfsvm", "catboost", "rf", "et", "gpc", "mlp"]
+        let all = Catalog.algorithms(for: objective).filter { ids?.contains($0.id) ?? true }
+        let order = all.filter { !slow.contains($0.id) } + slow.compactMap { id in all.first { $0.id == id } }
+        for a in order {
             if Task.isCancelled { return }
             let r = Recipe.single(a.id, [:])
             do {
@@ -407,44 +430,60 @@ public final class Experiment: @unchecked Sendable {
     public func tune(_ id: String, base: Params = [:], options t: TuneOptions, onTrial: (TrialRecord) -> Void) throws -> (Recipe, CVResult) {
         guard let a = Catalog.find(id, objective) else { throw EidoError("Unknown model.") }
         let start = a.defaults.merging(base) { $1 }
-        let baseline = try crossValidate(.single(id, start), folds: t.folds ?? foldCount)
+        // Large files are searched on a part of the rows. The winner is judged on all of them.
+        let fs = try folds(t.folds ?? foldCount).map { $0.sample(train: Experiment.searchRows, validate: Experiment.searchRows / 2, objective) }
+        let began = Date(), baseline = collect(try run(.single(id, start), fs), Date().timeIntervalSince(began))
         var best: (Recipe, CVResult)?
-        let fs = try folds(t.folds ?? foldCount), first = max(1, fs.count / 3), key = t.metric.id
+        let first = max(1, fs.count / 3), key = t.metric.id
         let sign = t.metric.higherIsBetter ? 1.0 : -1.0
         var history: [(u: [Double], s: Double)] = [(a.space.map { $0.toUnit(start[$0.id] ?? $0.range.lowerBound) }, sign * (baseline.mean[key] ?? .nan))]
         var partial = [Double](), rng = SeededRandom(config.seed)
         onTrial(TrialRecord(id: 0, params: start, score: baseline.mean[key] ?? .nan, std: baseline.std[key] ?? 0, pruned: false))
         if a.space.isEmpty { return (.single(id, start), baseline) }
         let grid = t.search == .grid ? Experiment.grid(a.space, limit: t.iterations, &rng) : []
-        for i in 0..<(t.search == .grid ? grid.count : t.iterations) {
-            if Task.isCancelled { break }
-            let u: [Double]
-            switch t.search {
-            case .grid: u = grid[i]
-            case .random: u = a.space.map { _ in rng.uniform() }
-            case .tpe: u = i < min(8, t.iterations / 3) ? a.space.map { _ in rng.uniform() } : Experiment.propose(history, a.space.count, &rng)
-            }
-            var p = start
-            for (s, v) in zip(a.space, u) { p[s.id] = s.fromUnit(v) }
-            let r = Recipe.single(id, p), began = Date()
-            do {
-                // Poor settings stop after a third of the folds.
-                var parts = try run(r, t.prune ? Array(fs.prefix(first)) : fs)
-                let early = sign * Stats.mean(parts.map { $0.2[key] ?? .nan })
-                if t.prune {
-                    let bar = partial.count >= 5 ? Stats.median(partial) : -Double.infinity
-                    partial.append(early)
-                    if early < bar || early.isNaN {
-                        history.append((u, early))
-                        onTrial(TrialRecord(id: i + 1, params: p, score: sign * early, std: 0, pruned: true)); continue
-                    }
-                    parts += try run(r, Array(fs.dropFirst(first)))
+        // A few trials run side by side, because the first folds of one alone would leave most cores idle.
+        let total = t.search == .grid ? grid.count : t.iterations, wide = lanes >= 8 ? 4 : (lanes >= 4 ? 2 : 1)
+        for begin in stride(from: 0, to: total, by: wide) {
+            if Stop.requested { break }
+            let ids = Array(begin..<min(total, begin + wide))
+            let points = ids.map { i -> [Double] in
+                switch t.search {
+                case .grid: return grid[i]
+                case .random: return a.space.map { _ in rng.uniform() }
+                case .tpe: return i < min(8, t.iterations / 3) ? a.space.map { _ in rng.uniform() } : Experiment.propose(history, a.space.count, &rng)
                 }
-                let c = collect(parts, Date().timeIntervalSince(began)), v = c.mean[key] ?? .nan
-                history.append((u, sign * v))
-                if best == nil || t.metric.isBetter(v, than: best!.1.mean[key] ?? .nan) { best = (r, c) }
-                onTrial(TrialRecord(id: i + 1, params: p, score: v, std: c.std[key] ?? 0, pruned: false))
-            } catch is CancellationError { break } catch { onTrial(TrialRecord(id: i + 1, params: p, score: .nan, std: 0, pruned: true)) }
+            }
+            let params = points.map { u -> Params in var p = start; for (s, v) in zip(a.space, u) { p[s.id] = s.fromUnit(v) }; return p }
+            func scores(_ trials: [Int], _ part: [Fold]) -> [[(Fold, Matrix, Scores)]?] {
+                let all = evaluate(trials.flatMap { q in part.map { (Recipe.single(id, params[q]), $0) } })
+                return trials.indices.map { q in try? all[(q * part.count)..<((q + 1) * part.count)].map { try $0.get() } }
+            }
+            let clock = Date()
+            // Poor settings stop after a third of the folds.
+            var parts = scores(Array(ids.indices), t.prune ? Array(fs.prefix(first)) : fs), alive = [Int]()
+            if Stop.requested { break }
+            for q in ids.indices {
+                guard let p = parts[q] else { onTrial(TrialRecord(id: ids[q] + 1, params: params[q], score: .nan, std: 0, pruned: true)); continue }
+                if !t.prune { alive.append(q); continue }
+                let early = sign * Stats.mean(p.map { $0.2[key] ?? .nan }), bar = partial.count >= 5 ? Stats.median(partial) : -Double.infinity
+                partial.append(early)
+                if early < bar || early.isNaN {
+                    history.append((points[q], early))
+                    onTrial(TrialRecord(id: ids[q] + 1, params: params[q], score: sign * early, std: 0, pruned: true))
+                } else { alive.append(q) }
+            }
+            if t.prune && !alive.isEmpty {
+                let rest = scores(alive, Array(fs.dropFirst(first)))
+                for (k, q) in alive.enumerated() { parts[q] = rest[k].map { parts[q]! + $0 } }
+            }
+            if Stop.requested { break }
+            for q in alive {
+                guard let p = parts[q] else { onTrial(TrialRecord(id: ids[q] + 1, params: params[q], score: .nan, std: 0, pruned: true)); continue }
+                let c = collect(p, Date().timeIntervalSince(clock) / Double(ids.count)), v = c.mean[key] ?? .nan
+                history.append((points[q], sign * v))
+                if best == nil || t.metric.isBetter(v, than: best!.1.mean[key] ?? .nan) { best = (.single(id, params[q]), c) }
+                onTrial(TrialRecord(id: ids[q] + 1, params: params[q], score: v, std: c.std[key] ?? 0, pruned: false))
+            }
         }
         // The best of many trials is partly the luckiest, so the score that is kept comes from new folds.
         let plain = Recipe.single(id, start)
@@ -456,6 +495,8 @@ public final class Experiment: @unchecked Sendable {
         }
         return (b.0, tuned)
     }
+    /// Training rows a fold of a search or of a curve has at most.
+    public static let searchRows = 40_000
     static func grid(_ s: [ParamSpec], limit: Int, _ rng: inout SeededRandom) -> [[Double]] {
         let k = max(2, min(5, Int(pow(Double(limit), 1 / Double(s.count)).rounded(.up))))
         var out = [[Double]()]

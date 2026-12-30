@@ -14,7 +14,7 @@ struct PredictScreen: View {
             Screen {
                 form(fields)
                 batch
-                if store.task != .clustering { keep }
+                keep
             }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -63,7 +63,7 @@ struct PredictScreen: View {
     }
     @ViewBuilder private var result: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let c = singleCluster { Text("Group").font(.caption).foregroundStyle(.secondary); Text(c).font(.system(size: 30, weight: .semibold)) }
+            if let c = singleCluster { Text("Cluster").font(.caption).foregroundStyle(.secondary); Text(c).font(.system(size: 30, weight: .semibold)) }
             else if let p = single, let m = store.current?.model {
                 Text("Predicted \(m.target)").font(.caption).foregroundStyle(.secondary)
                 Text(m.objective.isClassification ? p.label : number(p.value)).font(.system(size: 34, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.5)
@@ -80,11 +80,11 @@ struct PredictScreen: View {
     }
     /// The last step: a file that can be opened again on another day.
     private var keep: some View {
-        let opened = store.current?.opened == true
-        return Card("Keep this model", note: opened ? "This model came from a file." : "It was trained without the test rows. For daily use you can train it once more on every row. Its scores stay the ones measured before.") {
+        let clusters = store.task == .clustering, opened = clusters || store.current?.opened == true
+        return Card("Keep this model", note: clusters ? "Save the clusters to assign new rows on another day." : opened ? "This model came from a file." : "It was trained without the test rows. For daily use you can train it once more on every row. Its scores stay the ones measured before.") {
             HStack {
                 if !opened { Button("Train on All Rows and Save…", systemImage: "arrow.triangle.2.circlepath") { store.saveModel(finalize: true) } }
-                Button(opened ? "Save a Copy…" : "Save as It Is…", systemImage: "square.and.arrow.down") { store.saveModel(finalize: false) }
+                Button(clusters ? "Save Clusters…" : opened ? "Save a Copy…" : "Save as It Is…", systemImage: "square.and.arrow.down") { store.saveModel(finalize: false) }
             }.disabled(store.busy != nil)
         }
     }
@@ -120,7 +120,7 @@ private struct FieldInput: View {
             if field.isNumeric { TextField("", text: $text).textFieldStyle(.roundedBorder).help("Seen in the data: \(number(field.low)) to \(number(field.high))") }
             else if field.isDate == true { TextField("", text: $text).textFieldStyle(.roundedBorder).help("Write the date as in the data, such as \(field.options.first ?? "")") }
             else { Picker("", selection: $text) { ForEach(field.options, id: \.self) { Text($0).tag($0) } }.labelsHidden() }
-        }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -177,6 +177,7 @@ private struct DesignBody: View {
             }
             HStack { Label("Adventurous", systemImage: "sparkles"); Slider(value: Binding(get: { realism }, set: { realism = $0 }), in: 0...1).frame(width: 200); Label("Realistic", systemImage: "checkmark.shield") }.font(.callout)
         }
+        if let f = found { results(f) }
         Card("Limits", note: "Start from a row, tick the values you cannot change, and narrow the others if needed.") {
             Stepper(value: $row, in: 0...(e.y.count - 1)) { Text("Starting row \(row + 1), \(e.target) = \(number(e.y[row]))") }.fixedSize()
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
@@ -184,7 +185,6 @@ private struct DesignBody: View {
                 ForEach(m.fields) { limit($0) }
             }
         }
-        if let f = found { results(f) }
     }
     private func limit(_ f: InputField) -> some View {
         GridRow {
@@ -309,7 +309,7 @@ enum DemoMode {
         }
         s.demoTab = 0
         s.section = .predict; await idle(); s.demoTab = 1; await idle(); shoot("7-predict"); s.demoTab = 0
-        s.section = .design; await idle(); if s.task == .regression { s.demoTab = 1; await idle() }; shoot("8-design"); await shootBottom("8-design-more")
+        if s.task == .regression { s.section = .design; await idle(); s.demoTab = 1; await idle(); shoot("8-design"); await shootBottom("8-design-more") }
         if all && s.task == .regression { await tour([2], "8-design") }
         NSApp.terminate(nil)
     }

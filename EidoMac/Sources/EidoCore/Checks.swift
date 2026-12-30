@@ -77,7 +77,7 @@ public enum DataChecks {
             }
             if let order = a.last, order.name == nil, order.score >= 0.15, !sorted(t[target]!, classification) {
                 out.append(.init(kind: .rowOrder, column: nil, title: "The order of the rows predicts \(target)",
-                                 detail: "\(target) drifts through the file, so neighbouring rows are alike. If a column names the batch, choose it under “Keep rows together by” in Prepare."))
+                                 detail: "\(target) drifts through the file, so neighboring rows are alike. If a column names the batch, choose it under “Keep rows together by” in Prepare."))
             }
         }
         if p.duplicates > 0 {

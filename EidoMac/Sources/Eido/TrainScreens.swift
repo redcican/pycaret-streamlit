@@ -150,6 +150,7 @@ private struct TrainInspector: View {
         SwiftUI.Section {
             MultiPicker(label: "Models", options: all.map(\.id), selection: $store.options.chosen, names: { id in all.first { $0.id == id }?.name ?? id }, none: "All \(all.count)")
             MetricPicker(metrics: e.metrics, selection: metric)
+            if let u = store.uneven { Text("One class holds \(u.formatted(.percent.precision(.fractionLength(0)))) of the rows. Accuracy would reward always guessing it, so AUC is the better judge here.").font(.caption).foregroundStyle(.secondary) }
         } header: { Label("Compare", systemImage: "list.number") } footer: { Text("Every model gets the same folds. The best one is then trained for use. Double-click any other to use it instead.").font(.caption).foregroundStyle(.secondary) }
         SwiftUI.Section {
             Button { store.autoBlend(store.rankMetric) } label: { Label("Build Best Blend", systemImage: "drop.halffull").frame(maxWidth: .infinity) }.controlSize(.large).disabled(!store.canBlend)
@@ -177,7 +178,7 @@ private struct TrainInspector: View {
         SwiftUI.Section {
             EnumPicker(label: "Method", selection: $store.options.tune.search)
             IntRow(label: "Trials", value: $store.options.tune.iterations, range: 5...300)
-        } header: { Label("Search", systemImage: "magnifyingglass") } footer: { Text("Bayesian search learns from earlier trials and usually needs the fewest. Weak trials stop early. The winner is scored again on new folds, and the default stays if it does better there.").font(.caption).foregroundStyle(.secondary) }
+        } header: { Label("Search", systemImage: "magnifyingglass") } footer: { Text("Bayesian search learns from earlier trials and usually needs the fewest. Weak trials stop early. The winner is scored again on new folds, and the default stays if it does better there. With more than \(Experiment.searchRows.formatted()) rows in a fold, trials use a random part of them.").font(.caption).foregroundStyle(.secondary) }
     }
     @ViewBuilder private var ensemble: some View {
         @Bindable var store = store
@@ -260,9 +261,9 @@ private struct ComparePane: View {
         .onChange(of: store.rankMetric) { sort = [] }
     }
     private var note: String? {
-        if store.stale { return "From the earlier settings. Compare again to update" }
+        if store.stale { return "From earlier settings" }
         let tied = ranked.filter { $0.tied }.count
-        return tied > 0 ? "\(tied) more \(tied == 1 ? "is" : "are") too close to the best to call" : nil
+        return tied > 0 ? "\(tied) tied with the best" : nil
     }
     private var ranked: [RankedRow] {
         let m = store.rankMetric
@@ -296,7 +297,7 @@ private struct ComparePane: View {
             Group { if r.rank == 1 { Image(systemName: "trophy.fill").foregroundStyle(Color.warning) } else { Text(r.rank.map(String.init) ?? "").foregroundStyle(.secondary).monospacedDigit() } }.frame(width: 22)
             Image(systemName: r.isGuess ? "die.face.5" : r.row.recipe.icon(e.objective)).foregroundStyle(.secondary).frame(width: 18)
             Text(r.row.name).fontWeight(r.rank == 1 ? .semibold : .regular).foregroundStyle(r.isGuess ? .secondary : .primary).lineLimit(1)
-            if r.tied { Tag(text: "tied", icon: "equal").help("The difference to the best model could be chance") }
+            if r.tied { Image(systemName: "equal.circle").foregroundStyle(.secondary).help("The difference to the best model could be chance") }
             if let f = r.row.failure { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warning).help(f) }
         }
     }
@@ -333,7 +334,7 @@ private struct TrainedPane: View {
     var body: some View {
         @Bindable var store = store
         VStack(spacing: 0) {
-            PaneHeader(title: "Trained Models", icon: "cube", note: store.models.isEmpty ? nil : "The selected one is used in the next steps") {
+            PaneHeader(title: "Trained Models", icon: "cube", note: store.models.isEmpty ? nil : "Scores on the test rows. The selected model is used next") {
                 if store.current != nil {
                     Button { store.section = .analyze } label: { Label("Analyze", systemImage: "chart.xyaxis.line") }.help("Check and explain the selected model")
                     Button { store.section = .predict } label: { Label("Predict", systemImage: "sparkles") }.help("Use the selected model on new rows")
@@ -342,7 +343,8 @@ private struct TrainedPane: View {
                 }
             }
             Divider()
-            if store.models.isEmpty {
+            if store.models.isEmpty && store.busy != nil { Color.clear.frame(maxHeight: .infinity) }     // the progress bar stands here
+            else if store.models.isEmpty {
                 EmptyPrompt(title: "No trained models yet", text: empty, icon: "cube").frame(maxHeight: .infinity)
             } else {
                 SwiftUI.Table(store.models, selection: $store.currentID) {
@@ -351,11 +353,11 @@ private struct TrainedPane: View {
                             Image(systemName: store.currentID == m.id ? "checkmark.circle.fill" : m.model.recipe.icon(m.model.objective)).foregroundStyle(store.currentID == m.id ? Color.accentColor : .secondary).frame(width: 20)
                             Text(m.model.name).lineLimit(1)
                             if m.opened { Tag(text: "opened", icon: "folder") }
-                            else if m.experiment !== store.experiment { Tag(text: "earlier settings", icon: "clock").help("Trained before you changed the settings in Prepare. Compare its test scores with care if you changed which rows are kept aside") }
+                            else if m.experiment !== store.experiment { Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary).help("Trained before you changed the settings in Prepare. Compare its test scores with care if you changed which rows are kept aside") }
                         }
                     }.width(min: 160, ideal: 270)
                     TableColumnForEach(Array(e.metrics.prefix(4))) { k in
-                        TableColumn("\(k.id) on test rows") { (m: ModelEntry) in Text(short(m.model.testScores[k.id])).monospacedDigit().help(m.model.cvScores[k.id].map { "Cross validation: \(number($0))" } ?? "Not cross-validated") }.width(min: 84, ideal: 104)
+                        TableColumn(k.id) { (m: ModelEntry) in Text(short(m.model.testScores[k.id])).monospacedDigit().help(m.model.cvScores[k.id].map { "Cross validation: \(number($0))" } ?? "Not cross-validated") }.width(min: 84, ideal: 104)
                     }
                 }
                 .contextMenu(forSelectionType: UUID.self) { ids in

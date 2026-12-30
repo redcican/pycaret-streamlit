@@ -74,21 +74,46 @@ final class ScaleTests: XCTestCase {
         for classes in [0, 4] {
             let (X, y) = data(100, 6, classes: classes, seed: 5), o: Objective = classes == 0 ? .regression : .classification(classes: classes)
             var opt = GrowOptions(); opt.maxDepth = 1
-            let b = BinnedMatrix(X), (t, h) = TreeLearners.targets(y, o, nil)
-            var g = TreeGrower(binned: b, target: t.data, hessian: h, outputs: t.cols, options: opt, seed: 1)
+            let K = max(1, classes), g = TreeGrower(binned: BinnedMatrix(X), options: opt, classes: classes), stats = RowStats.of(y, o, nil)
+            func t(_ i: Int, _ k: Int) -> Double { classes == 0 ? y[i] : (Int(y[i]) == k ? 1 : 0) }
             for size in [4, 9, 20, 40] {
-                let rows = (0..<size).map { Int32($0 * 2) }, tree = g.grow(rows: rows)
+                let rows = (0..<size).map { Int32($0 * 2) }, tree = g.grow(rows: rows, stats: stats, seed: 1)
                 var best = -Double.infinity
                 for j in 0..<6 { for cut in rows.map({ X[Int($0), j] }) {
                     var s = 0.0
                     for side in [rows.filter { X[Int($0), j] <= cut }, rows.filter { X[Int($0), j] > cut }] where !side.isEmpty {
-                        for k in 0..<t.cols { let v = side.reduce(0) { $0 + t[Int($1), k] }; s += v * v / Double(side.count) }
+                        for k in 0..<K { let v = side.reduce(0) { $0 + t(Int($1), k) }; s += v * v / Double(side.count) }
                     }
                     best = max(best, s)
                 } }
                 var got = 0.0
-                for leaf in 1...2 { for k in 0..<t.cols { let v = tree.values[leaf * t.cols + k]; got += v * v * tree.cover[leaf] } }
+                for leaf in 1...2 { for k in 0..<K { let v = tree.values[leaf * K + k]; got += v * v * tree.cover[leaf] } }
                 XCTAssertEqual(got, best, accuracy: 1e-6 * max(1, abs(best)), "\(classes) classes, \(size) rows")
+            }
+        }
+    }
+
+    /// Sums are kept as whole numbers and large nodes are had by subtraction. Every leaf must still hold the weighted average of its rows.
+    func testLeavesHoldWeightedAverages() {
+        let (X, y) = data(3000, 6, seed: 8), (Z, c) = data(3000, 6, classes: 4, seed: 8)
+        var r = SeededRandom(4)
+        let w = (0..<3000).map { _ in Foundation.pow(10, -3 * r.uniform()) }, all = (0..<3000).map { Int32($0) }
+        for leaves in [31, Int.max] {
+            var o = GrowOptions(); o.maxLeaves = leaves; o.minSamplesLeaf = 5; o.maxDepth = 12
+            let g = TreeGrower(binned: BinnedMatrix(X), options: o), t = g.grow(rows: all, stats: RowStats.of(y, .regression, w), seed: 1)
+            var seen = 0
+            g.eachLeaf { k, rows in
+                seen += rows.count
+                XCTAssertGreaterThanOrEqual(rows.count, 5); XCTAssertEqual(t.cover[k], Double(rows.count))
+                for i in rows.prefix(3) { XCTAssertEqual(X.row(Int(i)).withUnsafeBufferPointer { t.leaf($0.baseAddress!) }, k) }
+                let s = rows.reduce(0) { $0 + w[Int($1)] }
+                XCTAssertEqual(t.values[k], rows.reduce(0) { $0 + w[Int($1)] * y[Int($1)] } / s, accuracy: 1e-5)
+            }
+            XCTAssertEqual(seen, 3000)
+            let h = TreeGrower(binned: BinnedMatrix(Z), options: o, classes: 4), q = h.grow(rows: all, stats: RowStats.of(c, .classification(classes: 4), w), seed: 1)
+            h.eachLeaf { k, rows in
+                let s = rows.reduce(0) { $0 + w[Int($1)] }
+                for m in 0..<4 { XCTAssertEqual(q.values[k * 4 + m], rows.reduce(0) { $0 + (Int(c[Int($1)]) == m ? w[Int($1)] : 0) } / s, accuracy: 1e-5) }
             }
         }
     }
@@ -139,8 +164,7 @@ final class ScaleTests: XCTestCase {
         let (X, y) = data(600, 5), b = BinnedMatrix(X), o = GrowOptions()
         var r = SeededRandom(9)
         let rows = (0..<600).map { _ in r.int(600) }.sorted()
-        var g = TreeGrower(binned: b, target: y, hessian: [Double](repeating: 1, count: 600), outputs: 1, options: o, seed: 1)
-        let tree = g.grow(rows: rows.map(Int32.init))
+        let tree = TreeGrower(binned: b, options: o).grow(rows: rows.map(Int32.init), stats: RowStats.of(y, .regression, nil), seed: 1)
         for leaf in tree.feature.indices where tree.feature[leaf] < 0 {
             let mine = rows.filter { i in X.row(i).withUnsafeBufferPointer { tree.leaf($0.baseAddress!) } == leaf }
             XCTAssertEqual(tree.cover[leaf], Double(mine.count))

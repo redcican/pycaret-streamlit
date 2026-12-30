@@ -118,20 +118,24 @@ public enum Diagnostics {
 
     public static func learningCurve(_ e: Experiment, _ r: Recipe, _ m: Metric) throws -> [CurvePoint] {
         var b = PointBuilder()
-        let fs = try e.folds(min(5, e.scheme.folds)), y = e.yTrain
-        for share in [0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0] {
-            if Task.isCancelled { break }
-            let parts = parallelMap(fs.count) { q -> (Double, Double, Int)? in
+        let fs = try e.curveFolds(), y = e.yTrain
+        let shares = [1.0, 0.8, 0.65, 0.5, 0.35, 0.2, 0.1], k = fs.count
+        // Every size runs side by side, the longest first, so that no core waits for the last one.
+        let all = parallelMap(shares.count * k, lanes: e.lanes) { job -> (Double, Double, Int)? in
+                if Stop.requested { return nil }
+                let share = shares[job / k], q = job % k
                 // Preparation is refitted on the smaller sample too, so each point shows the whole pipeline at that size.
                 let t = fs[q].train
                 var rng = SeededRandom(q)
-                var idx = Array(Array(0..<t.count).shuffled(using: &rng).prefix(max(5, Int(share * Double(t.count)))))
+                var idx = Array(Array(0..<t.count).shuffled(using: &rng).prefix(max(5, Int(share * Double(min(t.count, Experiment.searchRows))))))
                 Recipe.coverClasses(&idx, t.map { y[$0] }, e.objective)
                 guard let f = try? e.fold(train: idx.map { t[$0] }, validate: fs[q].rows),
                       let model = try? r.fit(f.X, f.y, e.objective, groups: f.groups, seed: 1) else { return nil }
                 let a = Metrics.score(f.y.map(f.scaler.inverse), e.restore(model.predict(f.X), f.scaler), e.objective)[m.id] ?? .nan
                 return (a, Metrics.score(f.rows.map { y[$0] }, e.restore(model.predict(f.V), f.scaler), e.objective)[m.id] ?? .nan, idx.count)
-            }.compactMap { $0 }
+        }
+        for s in shares.indices.reversed() {
+            let parts = all[(s * k)..<((s + 1) * k)].compactMap { $0 }
             if parts.isEmpty { continue }
             let n = Double(parts[0].2)
             b.add(n, Stats.mean(parts.map(\.0)), "Training", band: Stats.std(parts.map(\.0)))
@@ -141,21 +145,20 @@ public enum Diagnostics {
     }
     public static func validationCurve(_ e: Experiment, _ id: String, _ base: Params, _ spec: ParamSpec, _ m: Metric) throws -> [CurvePoint] {
         var b = PointBuilder()
-        let fs = try e.folds(min(5, e.scheme.folds)), y = e.yTrain
+        let fs = try e.curveFolds(), y = e.yTrain
         var seen = Set<Double>()
-        for q in 0..<8 {
-            if Task.isCancelled { break }
-            let v = spec.fromUnit(Double(q) / 7)
-            if !seen.insert(v).inserted { continue }
+        let steps = (0..<8).map { spec.fromUnit(Double($0) / 7) }.filter { seen.insert($0).inserted }, k = fs.count
+        let all = parallelMap(steps.count * k, lanes: e.lanes) { job -> (Double, Double)? in
+            if Stop.requested { return nil }
+            var p = base; p[spec.id] = steps[job / k]
+            let f = fs[job % k]
+            guard let model = try? Recipe.single(id, p).fit(f.X, f.y, e.objective, groups: f.groups, seed: 1) else { return nil }
+            return (Metrics.score(f.y.map(f.scaler.inverse), e.restore(model.predict(f.X), f.scaler), e.objective)[m.id] ?? .nan,
+                    Metrics.score(f.rows.map { y[$0] }, e.restore(model.predict(f.V), f.scaler), e.objective)[m.id] ?? .nan)
+        }
+        for (s, v) in steps.enumerated() {
             let at = spec.endsOpen && v == 0 ? spec.range.upperBound : v       // "no limit" is drawn at the top
-            var p = base; p[spec.id] = v
-            let r = Recipe.single(id, p)
-            let parts = parallelMap(fs.count) { q -> (Double, Double)? in
-                let f = fs[q]
-                guard let model = try? r.fit(f.X, f.y, e.objective, groups: f.groups, seed: 1) else { return nil }
-                return (Metrics.score(f.y.map(f.scaler.inverse), e.restore(model.predict(f.X), f.scaler), e.objective)[m.id] ?? .nan,
-                        Metrics.score(f.rows.map { y[$0] }, e.restore(model.predict(f.V), f.scaler), e.objective)[m.id] ?? .nan)
-            }.compactMap { $0 }
+            let parts = all[(s * k)..<((s + 1) * k)].compactMap { $0 }
             if parts.isEmpty { continue }
             b.add(at, Stats.mean(parts.map(\.0)), "Training", band: Stats.std(parts.map(\.0)))
             b.add(at, Stats.mean(parts.map(\.1)), "Validation", band: Stats.std(parts.map(\.1)))
@@ -166,7 +169,7 @@ public enum Diagnostics {
     /// subset inside every fold, and folds follow the experiment's own strategy.
     public static func featureElimination(_ e: Experiment, _ r: Recipe, _ m: Metric) throws -> (curve: [CurvePoint], order: [String]) {
         var b = PointBuilder()
-        let o = e.objective, y = e.yTrain, fs = try e.folds(min(5, e.scheme.folds)), key = o.isClassification ? "LogLoss" : "MSE"
+        let o = e.objective, y = e.yTrain, fs = try e.curveFolds(), key = o.isClassification ? "LogLoss" : "MSE"
         let used = e.prep.inputNames, all = e.features.names.filter { used.contains($0) }
         var active = all, dropped = [String]()
         while !active.isEmpty {
@@ -174,7 +177,7 @@ public enum Diagnostics {
             let set = active, out = Set(all).subtracting(active)
             let parts = parallelMap(fs.count) { q -> (Double, [Double])? in
                 var f = fs[q]
-                if !out.isEmpty { guard let g = try? e.fold(train: f.train, validate: f.rows, dropping: out) else { return nil }; f = g }
+                if !out.isEmpty { guard let g = try? e.fold(train: sample(f.train.count, Experiment.searchRows).map { f.train[$0] }, validate: f.rows, dropping: out) else { return nil }; f = g }
                 guard let model = try? r.fit(f.X, f.y, o, groups: f.groups, seed: 1) else { return nil }
                 let s = Metrics.score(f.rows.map { y[$0] }, e.restore(model.predict(f.V), f.scaler), o)[m.id] ?? .nan
                 // Shuffling a raw column measures it together with everything preparation derives from it.

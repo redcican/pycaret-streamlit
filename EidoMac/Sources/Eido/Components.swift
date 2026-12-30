@@ -36,7 +36,7 @@ func number(_ v: Double?) -> String {
 }
 
 /// Four digits are enough to compare scores, and they fit a narrow column.
-func short(_ v: Double?, _ digits: Int = 4) -> String { guard let v, v.isFinite else { return "–" }; return String(format: "%.\(digits)g", v) }
+func short(_ v: Double?, _ digits: Int = 4) -> String { guard let v, v.isFinite else { return "–" }; return String(format: v != 0 && abs(v) < 0.001 ? "%.1e" : "%.\(digits)g", v) }
 /// Holds content to the space there is, so wide tables scroll instead of pushing the sidebar out of the window.
 struct Fit<Content: View>: View {
     @ViewBuilder var content: Content

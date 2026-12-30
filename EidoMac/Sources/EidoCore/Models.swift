@@ -248,13 +248,13 @@ public struct DenseNetwork: Codable, Sendable {
     func backward(_ acts: [Matrix], _ outputGradient: Matrix, inputs: Bool = true) -> Gradients {
         var d = outputGradient, gw = weights, gb = biases
         for l in stride(from: weights.count - 1, through: 0, by: -1) {
-            gw[l] = acts[l].transposed.times(d)
+            gw[l] = acts[l].times(d, flipSelf: true)
             var b = [Double](repeating: 0, count: d.cols)
-            for i in 0..<d.rows { for j in 0..<d.cols { b[j] += d.data[i * d.cols + j] } }
+            b.withUnsafeMutableBufferPointer { b in d.data.withUnsafeBufferPointer { v in for i in 0..<d.rows { for j in 0..<d.cols { b[j] += v[i * d.cols + j] } } } }
             gb[l] = b
             if l == 0 && !inputs { break }
-            d = d.times(weights[l].transposed)
-            if l > 0 { for i in d.data.indices where acts[l].data[i] <= 0 { d.data[i] *= leak } }
+            d = d.times(weights[l], flipOther: true)
+            if l > 0 { let leak = leak; d.data.withUnsafeMutableBufferPointer { v in acts[l].data.withUnsafeBufferPointer { a in for i in v.indices { v[i] *= a[i] <= 0 ? leak : 1 } } } }
         }
         return Gradients(w: gw, b: gb, input: d)
     }

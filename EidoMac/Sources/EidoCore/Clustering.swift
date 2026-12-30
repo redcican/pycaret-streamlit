@@ -334,17 +334,19 @@ public enum Clusterers {
     static func kModes(_ X: Matrix, k: Int, seed: Int) -> [Int] {
         let n = X.rows, p = X.cols
         // Every column has at most ten levels, stored row by row.
-        let levels = 10, byColumn = parallelMap(p) { j -> [UInt8] in
+        let levels = 10
+        let byColumn: [[UInt8]] = parallelMap(p) { j -> [UInt8] in
             let c = X.column(j), u = Set(c)
             if u.count <= levels { let o = u.sorted(); return c.map { v in UInt8(o.firstIndex(of: v)!) } }
             let s = c.sorted(), cuts = (1..<6).map { Stats.quantile(sorted: s, Double($0) / 6) }
-            return c.map { v in UInt8(cuts.reduce(0) { $0 + (v > $1 ? 1 : 0) }) }
+            return c.map { v -> UInt8 in UInt8(cuts.filter { v > $0 }.count) }
         }
         var codes = [UInt8](repeating: 0, count: n * p)
         for j in 0..<p { for i in 0..<n { codes[i * p + j] = byColumn[j][i] } }
         let runs = parallelMap(6) { [codes] r -> ([Int], Int) in
             var rng = SeededRandom(seed &+ r)
-            var modes = Array(0..<n).shuffled(using: &rng).prefix(k).flatMap { i in codes[(i * p)..<((i + 1) * p)] }
+            let first = Array(0..<n).shuffled(using: &rng).prefix(k)
+            var modes: [UInt8] = first.flatMap { i in Array(codes[(i * p)..<((i + 1) * p)]) }
             var l = [Int](repeating: -1, count: n), cost = 0
             for _ in 0..<100 {
                 if Stop.requested { break }
@@ -369,7 +371,9 @@ public enum Clusterers {
                 // The most common level wins, and the lowest one on a tie.
                 for c in 0..<k where size[c] > 0 { for j in 0..<p {
                     let at = (c * p + j) * levels
-                    modes[c * p + j] = UInt8((0..<levels).max { (counts[at + $0], -$0) < (counts[at + $1], -$1) }!)
+                    var top = 0
+                    for q in 1..<levels where counts[at + q] > counts[at + top] { top = q }
+                    modes[c * p + j] = UInt8(top)
                 } }
             }
             return (l, cost)
@@ -389,7 +393,12 @@ public enum Clusterers {
         for i in 0..<n { let c = at[l[i]]!; size[c] += 1; within += D[i, c]; spread[c] += D[i, c].squareRoot() }
         let toAll = pairwiseSquared(C, all).data, between = (0..<k).reduce(0) { $0 + size[$1] * toAll[$1] }
         let CC = pairwiseSquared(C, C)
-        let db = (0..<k).reduce(0) { a, i in a + ((0..<k).filter { $0 != i }.map { (spread[i] / size[i] + spread[$0] / size[$0]) / max(CC[i, $0].squareRoot(), 1e-12) }.max() ?? 0) } / Double(k)
+        var db = 0.0
+        for i in 0..<k {
+            var worst = 0.0
+            for j in 0..<k where j != i { worst = max(worst, (spread[i] / size[i] + spread[j] / size[j]) / max(CC[i, j].squareRoot(), 1e-12)) }
+            db += worst / Double(k)
+        }
         return ["Silhouette": Stats.mean(silhouettes(Y, l).map(\.value)), "Calinski-Harabasz": between / Double(k - 1) / max(within / Double(n - k), 1e-12), "Davies-Bouldin": db]
     }
     public static func silhouettes(_ X: Matrix, _ labels: [Int], limit: Int = 2000) -> [(cluster: Int, value: Double)] {

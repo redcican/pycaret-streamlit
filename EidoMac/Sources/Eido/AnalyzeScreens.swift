@@ -104,7 +104,8 @@ private struct AnalyzeBody: View {
                 let p = plot ?? all[0]
                 HSplitView {
                     List(selection: Binding<Plot?>(get: { p }, set: { if let q = $0 { plot = q } })) { ForEach(all) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 270, maxHeight: .infinity)
-                    Screen { Card(p.rawValue, note: p.note + ([.actual, .residuals, .cooks].contains(p) && e.yTrain.count > Diagnostics.shownRows ? " Large files show a random part of the rows." : "")) { PlotView(e: e, m: m.model, plot: p).id(p) } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                    Screen { Card(p.rawValue, note: p.note + ([.actual, .residuals, .cooks].contains(p) && e.yTrain.count > Diagnostics.shownRows ? " Large files show a random part of the rows." : "")
+                        + ([.learning, .validation, .elimination].contains(p) && e.yTrain.count * 2 / 3 > Experiment.searchRows ? " It uses at most \(Experiment.searchRows.formatted()) training rows." : "")) { PlotView(e: e, m: m.model, plot: p).id(p) } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 }
             default: Screen { ExplainPanel(e: e, m: m.model) }
             }
@@ -334,7 +335,7 @@ private struct ExplainPanel: View {
             if e.objective.isClassification { Picker("Explain class", selection: $output) { ForEach(e.classes.indices, id: \.self) { Text(e.classes[$0]).tag($0) } }.fixedSize() }
             IntRow(label: "Features shown", value: $top, range: 1...40).frame(width: 190, alignment: .leading)
         }
-        Computed(key: "shap\(output)", work: { Explainer.shap(m, e.XtrainRaw.selectRows(Array(0..<min(200, e.XtrainRaw.rows))), background: e.XtrainRaw, output: output) }) { s in
+        Computed(key: "shap\(output)", work: { Explainer.shap(m, e.XtrainRaw.selectRows(Array(0..<min(Explainer.rowLimit(m), e.XtrainRaw.rows))), background: e.XtrainRaw, output: output) }) { s in
             Card("What the model relies on", note: "SHAP values for \(s.values.rows) training rows, in \(s.unit). \(s.exact ? "These are exact." : "These are estimated by sampling.")") {
                 IconTabs(items: View_.allCases.map { ($0, $0.rawValue, $0.icon) }, selection: $kind)
                 switch kind {

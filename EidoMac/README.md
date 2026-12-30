@@ -28,7 +28,7 @@ swift test -c release -Xswiftc -enable-testing
 4. **Analyze** shows whether you can trust it and what it relies on.
 5. **Predict** new rows, then keep the model as a file.
 
-Changing a setting in Prepare keeps the models you trained, marked "earlier settings". Choosing another file, target or task clears them, and Eido asks first.
+Changing a setting in Prepare keeps the models you trained, marked with a clock. Choosing another file, target or task clears them, and Eido asks first.
 
 ## Where the original features went
 
@@ -57,9 +57,12 @@ Changing a setting in Prepare keeps the models you trained, marked "earlier sett
 - The boosting models follow the methods of XGBoost, LightGBM and CatBoost but are not those libraries. Scores will be close, not identical.
 - The Conditional GAN and Copula GAN use a Wasserstein critic with weight clipping. They are simpler than the SDV versions.
 - "Incremental" PCA gives the same result as linear PCA, so the app offers only linear and kernel.
+- With more than 40,000 training rows in a fold, tuning trials use a random 40,000 of them. The best settings and the default are then scored on all rows. The learning, validation and feature elimination charts use at most 40,000 rows.
+- Explanations cover up to 200 rows, and as few as 40 for very large forests.
+- When one class holds 75% of the rows or more, models are ranked by AUC unless you choose another metric.
 - Some methods train on a random sample when the file is large: Gaussian process 1,000 rows, kernel ridge 3,000, radial and regression SVM 5,000, and clustering methods that need all pairwise distances 3,000.
 - Scatter charts draw at most 3,000 random rows of each kind, and the Cook's distance chart always includes the most influential rows. ROC and precision-recall lines leave out points that would not visibly move the line. Silhouette scores use 2,000 random rows.
-- Date columns become year, month, day, weekday and hour. A running count of days is left out, because it would let models look up neighbouring rows. Time zones are read but not used.
+- Date columns become year, month, day, weekday and hour. A running count of days is left out, because it would let models look up neighboring rows. Time zones are read but not used.
 - Models are saved as `.eidomodel` files. Pickle files from the original app cannot be opened.
 - Old `.xls` files need to be saved as `.xlsx` first.
 

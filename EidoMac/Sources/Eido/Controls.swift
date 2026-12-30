@@ -185,7 +185,7 @@ struct ChecksPanel: View {
                             VStack(alignment: .leading, spacing: 2) { Text(c.title).font(.callout.weight(.medium)); Text(c.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
                             Spacer()
                             if let n = c.column, c.kind != .hiddenMissing { Button("Ignore Column", systemImage: "eye.slash") { store.config.ignored.insert(n) }.help("Leave \(n) out of every model") }
-                            if c.kind == .rowOrder { Button("Keep Groups Together", systemImage: "rectangle.3.group") { store.section = .prepare }.help("In Prepare, choose the column that names the batch or group") }
+                            if c.kind == .rowOrder { Button("Choose a Group Column…", systemImage: "rectangle.3.group") { store.section = .prepare }.help("In Prepare, choose the column that names the batch or group") }
                         }.padding(.vertical, 8)
                     }
                 }
@@ -208,6 +208,15 @@ struct ChecksPanel: View {
 struct TrustPanel: View {
     @Environment(Store.self) private var store
     let e: Experiment, m: ModelEntry
+    /// Being no better than guessing matters more than anything else on the list.
+    private func headline(_ p: [TrustPoint], _ worst: Int) -> String {
+        if let first = p.first, first.level != .good { return first.title }
+        return worst == 0 ? "This model looks trustworthy" : (worst == 1 ? "Usable, with points to check" : "Do not rely on this model yet")
+    }
+    /// Columns that make the scores look better than they are and are still in use.
+    private var leaks: [String] {
+        (m.checks ?? store.checks).filter { $0.kind == .rowNumber || $0.kind == .givesAnswer }.compactMap(\.column).filter { !store.config.ignored.contains($0) }
+    }
     var body: some View {
         let points = Trust.review(m.model, cv: m.cv, in: e, checks: m.checks ?? store.checks)
         let worst = points.map(\.level.rawValue).max() ?? 0
@@ -215,7 +224,7 @@ struct TrustPanel: View {
             HStack(spacing: 14) {
                 Image(systemName: worst == 0 ? "checkmark.seal.fill" : (worst == 1 ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")).font(.system(size: 34)).foregroundStyle(color(worst)).symbolEffect(.bounce, value: m.id)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(worst == 0 ? "This model looks trustworthy" : (worst == 1 ? "Usable, with points to check" : "Do not rely on this model yet")).font(.title3.weight(.semibold))
+                    Text(headline(points, worst)).font(.title3.weight(.semibold))
                     Text("\(m.model.name), predicting \(m.model.target)").foregroundStyle(.secondary)
                 }
             }
@@ -225,6 +234,11 @@ struct TrustPanel: View {
                     Image(systemName: p.level == .good ? "checkmark.circle.fill" : (p.level == .check ? "exclamationmark.triangle.fill" : "xmark.circle.fill")).foregroundStyle(color(p.level.rawValue)).frame(width: 20)
                     VStack(alignment: .leading, spacing: 2) { Text(p.title).font(.callout.weight(.semibold)); Text(p.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
+            }
+            if !leaks.isEmpty {
+                Button(leaks.count == 1 ? "Ignore \(leaks[0]) and Train Again" : "Ignore \(leaks.count) Columns and Train Again", systemImage: "eye.slash") {
+                    store.config.ignored.formUnion(leaks); store.options.mode = .compare; store.section = .train; store.runTraining()
+                }.disabled(store.busy != nil || store.task == .clustering).help("Trains without " + leaks.joined(separator: ", "))
             }
         }
     }

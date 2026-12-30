@@ -37,6 +37,9 @@ struct DataScreen: View {
                         fact("doc.on.doc", p.duplicates == 0 ? "No duplicate rows" : "\(p.duplicates.formatted()) duplicate \(p.duplicates == 1 ? "row" : "rows")")
                     }
                 }
+                if store.task == .clustering && store.config.ignored.contains(store.target) {
+                    HStack { Label("\(store.target) is left out, because it looks like an answer and not a trait of the rows.", systemImage: "eye.slash").font(.callout).foregroundStyle(.secondary); Button("Use It Too") { store.config.ignored.remove(store.target) }.controlSize(.small) }
+                }
                 ChecksPanel()
             }.padding(16)
             Divider()
@@ -210,7 +213,7 @@ struct PrepareScreen: View {
                     ForEach(inputs, id: \.self) { Text($0).tag(Optional($0)) }
                 }.help("For rows that belong together, such as several measurements of one person or batch. Models are then tested on groups they have never seen")
             }
-            EnumPicker(label: "Fill missing numbers with", selection: $store.config.numericImputation)
+            if numeric.contains(where: { t[$0]!.missing > 0 }) { EnumPicker(label: "Fill missing numbers with", selection: $store.config.numericImputation) }
             if store.task == .classification { Toggle("Balance the classes (SMOTE)", isOn: $store.config.fixImbalance).help("Invents training rows for the rarer classes. Test rows stay as they are") }
         } header: { Label("Basics", systemImage: "checkmark.shield") }
     }
@@ -219,7 +222,7 @@ struct PrepareScreen: View {
         store.config.foldStrategy = name != nil ? .group : (store.task == .classification ? .stratified : .kfold)
     }
     /// A closed group of rarer settings that says how many of them were changed.
-    private func part<C: View>(_ title: String, _ icon: String, changed: [Bool], @ViewBuilder _ content: () -> C) -> some View {
+    private func part<C: View>(_ title: String, _ icon: String, changed: [Bool], @ViewBuilder _ content: @escaping () -> C) -> some View {
         let n = changed.filter { $0 }.count
         return SwiftUI.Section {
             DisclosureGroup(isExpanded: Binding(get: { open.contains(title) }, set: { if $0 { open.insert(title) } else { open.remove(title) } })) { content() } label: {

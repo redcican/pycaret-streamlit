@@ -4,7 +4,7 @@ import Foundation
 public enum Dates {
     public enum Style: String, Codable, Sendable, CaseIterable { case yearFirst, monthFirst, dayFirst }
     /// What a model can learn from a date. A running count of days is left out on purpose: trees would use it to look up
-    /// the neighbouring rows, which makes scores look better than they will be on later dates.
+    /// the neighboring rows, which makes scores look better than they will be on later dates.
     public enum Part: String, Codable, Sendable, CaseIterable { case year = "year", month = "month", day = "day", weekday = "weekday", hour = "hour" }
     public struct Stamp: Sendable, Equatable {
         public let year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int
