@@ -8,7 +8,6 @@ APP="Eido.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Eido" "$APP/Contents/MacOS/Eido"
-cp ../test/iris.csv ../test/Elongation_tiny_regression.csv "$APP/Contents/Resources/"
 ICONS="$(mktemp -d)/Eido.iconset"
 mkdir -p "$ICONS"
 for S in 16 32 128 256 512; do

@@ -18,14 +18,10 @@ struct DataScreen: View {
             HStack {
                 Button("Open Data…", systemImage: "folder") { store.openData() }.buttonStyle(.borderedProminent)
                 Button("Open Model…", systemImage: "shippingbox") { store.openModel() }
+                Button("Examples…", systemImage: "books.vertical") { store.showExamples = true }
             }.controlSize(.large)
-            HStack(spacing: 10) {
-                sample("Elongation", "Sample for predicting a number", "chart.line.uptrend.xyaxis", "Elongation_tiny_regression")
-                sample("Iris", "Sample for predicting a class", "leaf", "iris")
-            }.frame(width: 520).padding(.top, 8)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    @ViewBuilder private func sample(_ title: String, _ text: String, _ icon: String, _ file: String) -> some View { if let u = Store.sample(file) { ChoiceTile(title: title, text: text, icon: icon, selected: false) { store.load(u) } } }
     private var loaded: some View {
         @Bindable var store = store
         let t = store.table!

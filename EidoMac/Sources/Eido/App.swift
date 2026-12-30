@@ -19,6 +19,7 @@ struct EidoApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Data…") { store.openData() }.keyboardShortcut("o")
                 Button("Open Model…") { store.openModel() }.keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("Examples…") { store.showExamples = true }.keyboardShortcut("e", modifiers: [.command, .shift])
                 Divider()
                 Button("Save Model…") { store.saveModel(finalize: false) }.keyboardShortcut("s").disabled(store.current == nil && store.clusters == nil)
             }
@@ -80,11 +81,12 @@ struct RootView: View {
                         Button { store.step(1) } label: { Label("Next Step", systemImage: "chevron.right") }.help("Next step (⌘])").disabled(store.section == Store.Section.allCases.last)
                     }
                     ToolbarItemGroup(placement: .secondaryAction) {
-                        Menu { Button("Open Data…", systemImage: "tablecells") { store.openData() }; Button("Open Model…", systemImage: "shippingbox") { store.openModel() } } label: { Label("Open", systemImage: "folder") }.help("Open data or a saved model")
+                        Menu { Button("Open Data…", systemImage: "tablecells") { store.openData() }; Button("Open Model…", systemImage: "shippingbox") { store.openModel() }; Button("Examples…", systemImage: "books.vertical") { store.showExamples = true } } label: { Label("Open", systemImage: "folder") }.help("Open data or a saved model")
                         Button { store.saveModel(finalize: false) } label: { Label("Save Model", systemImage: "square.and.arrow.down") }.help("Save the selected model (⌘S)").disabled(store.current == nil && store.clusters == nil)
                     }
                 }
         }
+        .sheet(isPresented: $store.showExamples) { ExamplesSheet() }
         .alert("Something went wrong", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }

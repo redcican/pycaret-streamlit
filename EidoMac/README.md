@@ -1,6 +1,6 @@
 # Eido for Mac
 
-A native Mac version of the Streamlit and PyCaret app in this repository. The machine learning engine is written in Swift, so it needs no Python, no server and no internet connection.
+A native Mac version of the Streamlit and PyCaret app in this repository. The machine learning engine is written in Swift, so it needs no Python and no server. Your data stays on your Mac. Only the examples (File > Examples) use the internet: they come from the UCI Machine Learning Repository when you open them.
 
 ## Run it
 

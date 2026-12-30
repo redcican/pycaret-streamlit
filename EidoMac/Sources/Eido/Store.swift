@@ -77,6 +77,7 @@ final class Store {
     var checks: [DataCheck] = []
     var options = TrainOptions()
     var inspector = true
+    var showExamples = false
     var designTab = 0
     var generated: EidoCore.Table?
     var scored: EidoCore.Table?
@@ -180,7 +181,6 @@ final class Store {
             after?()
         }
     }
-    static func sample(_ name: String) -> URL? { Bundle.main.url(forResource: name, withExtension: "csv") }
 
     // MARK: Setup and training
 
