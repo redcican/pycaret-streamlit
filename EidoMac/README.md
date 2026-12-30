@@ -22,7 +22,7 @@ swift test -c release -Xswiftc -enable-testing
 
 | Original page | Here | Added |
 |---|---|---|
-| Home, DataInfo | Data, Explore | Warnings about columns that leak the answer, drag and drop, CSV delimiter and encoding detection |
+| Home, DataInfo | Data, Explore | Five correlation methods, warnings about columns that leak the answer, drag and drop, CSV delimiter and encoding detection |
 | Preprocessing | Prepare | Preparation is refitted inside every fold, so validation scores are not inflated |
 | Training | Train | Best-blend search that includes tuned models, Bayesian (TPE) tuning, early stopping of weak trials, a guess as the yardstick, and a mark on models too close to the best to call |
 | Model Analysis | Analyze | A trust summary, SHAP for every model including ensembles, calibration chart, table view of every chart |
@@ -53,6 +53,18 @@ swift test -c release -Xswiftc -enable-testing
 On identical splits of the Elongation sample, linear regression, ridge and Bayesian ridge give the same average R² as scikit-learn to three decimals. `testAccuracyMatchesReference` compares twelve models with scikit-learn averages measured on other random splits.
 
 The `PB` column in that sample is the row number divided by 1000. Without it, the models score about zero, so do not read the sample's scores as real predictive skill.
+
+## Correlation methods
+
+| Method | What it finds | Rows used |
+|---|---|---|
+| Pearson | Straight-line relations | All |
+| Spearman | Steady rises or falls, by rank | 20,000 random rows at most |
+| Kendall | The same, more robust on small files (tau-b) | 10,000 random rows at most |
+| Distance | Any relation, also curved, without a direction | 500 random rows at most |
+| Mixed | Numbers and categories together: Pearson without its sign, correlation ratio and Cramér's V | All |
+
+Each pair uses the rows where both values are known. The map shows at most 100 columns, and Mixed leaves out text columns with more than 50 different values.
 
 ## Code layout
 

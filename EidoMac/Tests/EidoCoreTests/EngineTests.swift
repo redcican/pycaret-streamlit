@@ -411,6 +411,35 @@ final class EngineTests: XCTestCase {
         XCTAssertThrowsError(try InverseDesigner.optimize(m, reference: t, q))
     }
 
+    // MARK: Correlation
+
+    func testCorrelationAgainstSciPy() {
+        let a: [Double] = [1, 2, 2, 3, 5, 8, 13, 4], b: [Double] = [2, 1, 4, 4, 6, 5, 30, 3]
+        XCTAssertEqual(CorrelationMap.pearson(a, b), 0.8865148239113613, accuracy: 1e-9)
+        XCTAssertEqual(CorrelationMap.pearson(CorrelationMap.ranks(a), CorrelationMap.ranks(b)), 0.8373493975903614, accuracy: 1e-9)
+        XCTAssertEqual(CorrelationMap.kendall(a, b), 0.6666666666666666, accuracy: 1e-9)
+        XCTAssertEqual(CorrelationMap.cramer([0, 0, 0, 0, 1, 1, 1, 1, 2, 2], [0, 0, 0, 1, 1, 1, 1, 0, 1, 1]), 0.41457809879442503, accuracy: 1e-9)
+        XCTAssertTrue(CorrelationMap.pearson([1, 2, 3, 4], [0.1, 0.1, 0.1, 0.1]).isNaN)
+    }
+    func testCorrelationMap() {
+        var r = SeededRandom(4)
+        let n = 600, x = (0..<n).map { _ in r.normal() }, e = (0..<n).map { _ in r.normal() }, k = x.map { $0 > 0.5 ? "high" : ($0 < -0.5 ? "low" : "middle") }
+        let t = Table(columns: [Column(name: "x", values: .numeric(x)), Column(name: "noise", values: .numeric(e)), Column(name: "curve", values: .numeric(x.map { $0 * $0 })),
+                                Column(name: "gaps", values: .numeric(x.enumerated().map { $0.offset % 7 == 0 ? .nan : -exp($0.element) })), Column(name: "class", values: .text(k)),
+                                Column(name: "id", values: .text((0..<n).map { "r\($0)" }))])
+        for m in CorrelationMethod.allCases {
+            let c = CorrelationMap(t, m), at = Dictionary(uniqueKeysWithValues: c.names.enumerated().map { ($1, $0) })
+            XCTAssertEqual(c.names, ["x", "noise", "curve", "gaps"] + (m == .association ? ["class"] : []))
+            for i in c.names.indices { XCTAssertEqual(c.values[i, i], 1); for j in c.names.indices { XCTAssertEqual(c.values[i, j], c.values[j, i]); XCTAssertLessThanOrEqual(abs(c.values[i, j]), 1) } }
+            XCTAssertLessThan(abs(c.values[at["x"]!, at["noise"]!]), 0.2)
+            let gaps = c.values[at["x"]!, at["gaps"]!], curve = c.values[at["x"]!, at["curve"]!]
+            if m == .spearman || m == .kendall { XCTAssertEqual(gaps, -1, accuracy: 1e-9) }     // falls steadily, in every row where both are known
+            if m == .distance { XCTAssertGreaterThan(curve, 0.35) } else { XCTAssertLessThan(abs(curve), 0.3) }
+            if m == .association { XCTAssertGreaterThan(c.values[at["x"]!, at["class"]!], 0.8) }
+            XCTAssertEqual(c.similarOrder().sorted(), Array(c.names.indices)); XCTAssertEqual(c.order(by: "x")?.first, at["x"])
+        }
+    }
+
     // MARK: Trust
 
     func testRepeatedFoldsAndBaseline() throws {

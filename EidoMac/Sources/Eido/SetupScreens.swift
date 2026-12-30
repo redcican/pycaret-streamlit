@@ -64,7 +64,7 @@ struct ExploreScreen: View {
         if let p = store.profile {
             HSplitView {
                 List(selection: $chosen) {
-                    if p.correlationNames.count > 1 { SideRow(title: "Correlation", icon: "square.grid.3x3.fill", detail: "All numeric columns").tag(Self.map) }
+                    if p.columns.count > 1 { SideRow(title: "Correlation", icon: "square.grid.3x3.fill", detail: "Every pair of columns").tag(Self.map) }
                     SwiftUI.Section("Columns") {
                         ForEach(p.columns.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { c in
                             HStack {
@@ -85,12 +85,9 @@ struct ExploreScreen: View {
                         .padding(.horizontal, 9).frame(height: 28).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7)).padding(8).background(.bar)
                 }
                 .frame(minWidth: 220, idealWidth: 270, maxWidth: 300, maxHeight: .infinity)
-                Screen {
-                    if chosen == Self.map {
-                        Card("Correlation", note: "How strongly numeric columns move together. Blue is positive and red is negative.") {
-                            HeatGrid(rows: p.correlationNames, cols: p.correlationNames, text: { String(format: "%.2f", p.correlation[$0, $1]) }, color: { Color.diverging(p.correlation[$0, $1]) }, cell: 44)
-                        }
-                    } else if let c = p.columns.first(where: { $0.name == chosen }) ?? p.columns.first { detail(c) }
+                Group {
+                    if chosen == Self.map { CorrelationPanel() }
+                    else if let c = p.columns.first(where: { $0.name == chosen }) ?? p.columns.first { Screen { detail(c) } }
                 }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
             }
             .onAppear { if chosen == nil { chosen = p.columns.first?.name } }
