@@ -28,6 +28,13 @@ func number(_ v: Double?) -> String {
     return v.formatted(.number.precision(.significantDigits(1...5)))
 }
 
+/// Four digits are enough to compare scores, and they fit a narrow column.
+func short(_ v: Double?, _ digits: Int = 4) -> String { guard let v, v.isFinite else { return "–" }; return String(format: "%.\(digits)g", v) }
+/// Holds content to the space there is, so wide tables scroll instead of pushing the sidebar out of the window.
+struct Fit<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View { GeometryReader { g in content.frame(width: g.size.width, height: g.size.height) }.clipped() }
+}
 struct Screen<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {

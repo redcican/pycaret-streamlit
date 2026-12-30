@@ -66,7 +66,7 @@ struct ChoiceTile: View {
                 Image(systemName: icon).font(.title2).foregroundStyle(selected ? Color.accentColor : .secondary).frame(width: 30)
                 VStack(alignment: .leading, spacing: 2) { Text(title).font(.callout.weight(.semibold)); Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 Spacer(minLength: 0)
-            }.padding(11).frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            }.padding(11).frame(maxWidth: .infinity, minHeight: 58, maxHeight: .infinity, alignment: .leading)
         }.buttonStyle(TileStyle(selected: selected)).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -93,6 +93,41 @@ private struct SegmentStyle: ButtonStyle {
             c.label.foregroundStyle(selected ? Color.white : Color.primary)
                 .background(selected ? Color.accentColor : Color.primary.opacity(c.isPressed ? 0.14 : (over ? 0.08 : 0)), in: Capsule())
                 .contentShape(Capsule()).onHover { over = $0 }.animation(.easeOut(duration: 0.12), value: over).animation(.snappy(duration: 0.18), value: selected)
+        }
+    }
+}
+/// Tabs in a bar under the toolbar, where they never fall into the overflow menu.
+struct TabBar<T: Hashable>: View {
+    let items: [(T, String, String)]
+    @Binding var selection: T
+    var body: some View {
+        VStack(spacing: 0) { IconTabs(items: items, selection: $selection).padding(.vertical, 6).frame(maxWidth: .infinity).background(.bar); Divider() }
+    }
+}
+/// Two panes with a divider that can be dragged. VSplitView next to an inspector sends AppKit into an endless
+/// layout loop on narrow windows and ends the app, so this one does its own layout.
+struct StackedPanes<Top: View, Bottom: View>: View {
+    @Binding var lower: CGFloat
+    @ViewBuilder var top: Top
+    @ViewBuilder var bottom: Bottom
+    @State private var start: CGFloat?
+    @State private var over = false
+    var body: some View {
+        GeometryReader { g in
+            let most = max(130, g.size.height - 200), h = min(max(130, lower), most)
+            VStack(spacing: 0) {
+                top.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider().overlay(over || start != nil ? Color.accentColor : .clear)
+                    .overlay {
+                        Color.clear.frame(height: 9).contentShape(Rectangle())
+                            .onHover { over = $0; if $0 { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+                            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { d in
+                                let s = start ?? h
+                                start = s; lower = min(max(130, s - d.translation.height), most)
+                            }.onEnded { _ in start = nil })
+                    }.zIndex(1)
+                bottom.frame(maxWidth: .infinity).frame(height: h)
+            }
         }
     }
 }
@@ -123,7 +158,7 @@ struct Tag: View {
     var icon: String?
     var color = Color.secondary
     var body: some View {
-        HStack(spacing: 3) { if let icon { Image(systemName: icon) }; Text(text) }.font(.caption2.weight(.medium)).foregroundStyle(color)
+        HStack(spacing: 3) { if let icon { Image(systemName: icon) }; Text(text) }.font(.caption2.weight(.medium)).lineLimit(1).fixedSize().foregroundStyle(color)
             .padding(.horizontal, 6).padding(.vertical, 2).background(color.opacity(0.13), in: Capsule())
     }
 }
@@ -134,18 +169,20 @@ struct ChecksPanel: View {
     var body: some View {
         if !store.checks.isEmpty {
             DisclosureGroup(isExpanded: $open) {
-                ScrollView { VStack(spacing: 0) {
+                // Up to three warnings show in full. A longer list scrolls, so the table below keeps its room.
+                let list = VStack(spacing: 0) {
                     ForEach(store.checks) { c in
                         Divider()
                         HStack(spacing: 12) {
                             Image(systemName: icon(c)).foregroundStyle(Color.warning).frame(width: 22)
-                            VStack(alignment: .leading, spacing: 2) { Text(c.title).font(.callout.weight(.medium)); Text(c.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                            VStack(alignment: .leading, spacing: 2) { Text(c.title).font(.callout.weight(.medium)); Text(c.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
                             Spacer()
                             if let n = c.column, c.kind != .hiddenMissing { Button("Ignore Column", systemImage: "eye.slash") { store.config.ignored.insert(n) }.help("Leave \(n) out of every model") }
                             if c.kind == .rowOrder { Button("Set Up Groups", systemImage: "rectangle.3.group") { store.section = .prepare }.help("Choose Group cross validation in Prepare") }
                         }.padding(.vertical, 8)
                     }
-                } }.frame(height: min(200, CGFloat(store.checks.count) * 58))
+                }
+                if store.checks.count > 3 { ScrollView { list }.frame(height: 180) } else { list }
             } label: { Label(store.checks.count == 1 ? "1 thing to check in this data" : "\(store.checks.count) things to check in this data", systemImage: "exclamationmark.triangle.fill").font(.callout.weight(.semibold)).symbolRenderingMode(.multicolor) }
             .padding(12).background(Color.warning.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
         }

@@ -120,14 +120,17 @@ public enum Trust {
     public static func review(_ m: TrainedModel, cv: CVResult?, in e: Experiment, checks: [DataCheck]) -> [TrustPoint] {
         var out = [TrustPoint]()
         func n(_ v: Double) -> String { String(format: "%.3g", v) }
-        let base = e.baselineHoldout, cls = e.objective.isClassification, main = Metric.all(for: e.objective)[0]
+        // One holdout split can be lucky on a small file, so cross validation decides when there is one.
+        let across = cv.flatMap { $0.folds.count > 1 ? $0.mean : nil }, guess = across == nil ? nil : try? e.baseline().mean
+        let mine = guess == nil ? m.testScores : across!, base = guess ?? e.baselineHoldout, place = guess == nil ? "on holdout rows" : "across the folds"
+        let cls = e.objective.isClassification, main = Metric.all(for: e.objective)[0]
         if cls {
-            let a = m.testScores["LogLoss"] ?? .nan, b = base["LogLoss"] ?? .nan, x = m.testScores["Accuracy"] ?? .nan, y = base["Accuracy"] ?? .nan
-            let detail = "It is right on \(Int((100 * x).rounded()))% of the holdout rows. Always guessing the most common class is right on \(Int((100 * y).rounded()))%."
+            let a = mine["LogLoss"] ?? .nan, b = base["LogLoss"] ?? .nan, x = mine["Accuracy"] ?? .nan, y = base["Accuracy"] ?? .nan
+            let detail = "It is right on \(Int((100 * x).rounded()))% of rows \(place). Always guessing the most common class is right on \(Int((100 * y).rounded()))%."
             out.append(x > y && a < b ? .init(level: .good, title: "Better than guessing", detail: detail) : .init(level: x > y ? .check : .bad, title: x > y ? "Right more often than guessing, but too sure of itself" : "No better than guessing", detail: detail))
         } else {
-            let a = m.testScores["MAE"] ?? .nan, b = base["MAE"] ?? .nan, gain = 1 - a / max(b, 1e-300)
-            let detail = "Its typical error on holdout rows is \(n(a)). Always guessing the average gives \(n(b))."
+            let a = mine["MAE"] ?? .nan, b = base["MAE"] ?? .nan, ahead = (mine["R2"] ?? .nan) > (base["R2"] ?? .nan), gain = ahead ? 1 - a / max(b, 1e-300) : 0
+            let detail = "Its typical error \(place) is \(n(a)). Always guessing the average gives \(n(b))." + (ahead ? "" : " Its large errors are worse than guessing.")
             out.append(gain > 0.1 ? .init(level: .good, title: "Better than guessing", detail: detail) : .init(level: gain > 0.02 ? .check : .bad, title: gain > 0.02 ? "Only slightly better than guessing" : "No better than guessing", detail: detail))
         }
         if let cv, cv.folds.count > 1, let mean = cv.mean[main.id], let sd = cv.std[main.id], let test = m.testScores[main.id] {

@@ -17,10 +17,9 @@ struct PredictScreen: View {
             }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Menu {
-                        Button("Save Model…", systemImage: "square.and.arrow.down") { store.saveModel(finalize: false) }
-                        if store.task != .clustering && store.experiment != nil && store.current?.opened == false { Button("Retrain on All Rows and Save…", systemImage: "arrow.triangle.2.circlepath") { store.saveModel(finalize: true) }.help("Uses the holdout rows for training too. Scores shown stay those of the original model.") }
-                    } label: { Label("Save", systemImage: "square.and.arrow.down") }.help("Save the model with its data preparation in one file")
+                    if store.task != .clustering && store.experiment != nil && store.current?.opened == false {
+                        Button { store.saveModel(finalize: true) } label: { Label("Retrain on All Rows and Save", systemImage: "arrow.triangle.2.circlepath") }.help("Retrain on all rows, holdout included, and save. Scores shown stay those of the original model.").disabled(store.busy != nil)
+                    }
                     Button { pick() } label: { Label("Predict a File", systemImage: "doc.badge.gearshape") }.help("Predict every row of a CSV or Excel file").disabled(store.busy != nil)
                     RunButton(title: "Predict", icon: "sparkles") { predict(fields) }
                 }
@@ -144,11 +143,11 @@ private struct DesignBody: View {
     @State private var o = GeneratorOptions()
     @State private var advanced = false
     var body: some View {
-        Screen {
-            if store.designTab == 0 { search } else { generate }
+        VStack(spacing: 0) {
+            TabBar(items: [(0, "Find Inputs", "scope"), (1, "Generate Data", "wand.and.stars")], selection: Bindable(store).designTab)
+            Screen { if store.designTab == 0 { search } else { generate } }
         }
         .toolbar {
-            ToolbarItem(placement: .principal) { IconTabs(items: [(0, "Find Inputs", "scope"), (1, "Generate Data", "wand.and.stars")], selection: Bindable(store).designTab) }
             ToolbarItem(placement: .primaryAction) {
                 if store.designTab == 0 { RunButton(title: "Find Inputs", icon: "scope") { find() } } else { RunButton(title: "Generate", icon: "wand.and.stars") { create() } }
             }
@@ -250,7 +249,7 @@ private struct DesignBody: View {
 // MARK: - Self check
 
 /// With EIDO_DEMO=<folder>, walks through the app on a data file and saves a picture of every screen.
-/// EIDO_ALL=1 adds every chart and panel.
+/// EIDO_ALL=1 adds every chart and panel. EIDO_SIZE=1040x700 sets the window size and EIDO_LOOK=light or dark the appearance.
 /// An app may capture its own window, so it needs no screen recording permission.
 enum DemoMode {
     @MainActor static var pending = 0     // charts still being calculated
@@ -272,6 +271,9 @@ enum DemoMode {
             await idle(); shoot(n)
         }
         func tour(_ tabs: [Int], _ name: String) async { for t in tabs { s.demoTab = t; await idle(); shoot("\(name)-\(t)") }; s.demoTab = 0; await idle() }
+        if let l = env["EIDO_LOOK"] { NSApp.appearance = NSAppearance(named: l == "light" ? .aqua : .darkAqua) }
+        if let z = env["EIDO_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), z.count == 2 { NSApp.windows.first { $0.isVisible }?.setContentSize(NSSize(width: z[0], height: z[1])) }
+        if env["EIDO_NOINSPECTOR"] != nil { s.inspector = false }
         await idle(); shoot("0-welcome")
         s.load(URL(fileURLWithPath: data)); await idle(); shoot("1-data")
         if let t = env["EIDO_TASK"], let k = Store.TaskKind(rawValue: t) { s.task = k }

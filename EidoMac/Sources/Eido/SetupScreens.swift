@@ -6,7 +6,7 @@ struct DataScreen: View {
     @Environment(Store.self) private var store
     @State private var over = false
     var body: some View {
-        Group { if store.table == nil { welcome } else { loaded } }
+        Group { if store.table == nil { welcome } else { Fit { loaded } } }
             .dropDestination(for: URL.self) { urls, _ in if let u = urls.first { store.open(u) }; return !urls.isEmpty } isTargeted: { over = $0 }
             .overlay { if over { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8])).padding(8) } }
     }
@@ -31,15 +31,15 @@ struct DataScreen: View {
         let t = store.table!
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) { ForEach(Store.TaskKind.allCases) { k in ChoiceTile(title: k.rawValue, text: k.hint, icon: k.icon, selected: store.task == k) { store.task = k } } }
+                HStack(spacing: 10) { ForEach(Store.TaskKind.allCases) { k in ChoiceTile(title: k.rawValue, text: k.hint, icon: k.icon, selected: store.task == k) { store.task = k } } }.fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 18) {
                     if store.task != .clustering {
-                        Picker(selection: $store.target) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "textformat").tag(n) } } label: { Label("Predict", systemImage: "scope") }.frame(maxWidth: 300)
+                        Picker(selection: $store.target) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "textformat").tag(n) } } label: { Label("Predict", systemImage: "scope") }.fixedSize()
                     }
                     if let p = store.profile {
                         fact("tablecells", "\(p.rows.formatted()) rows, \(p.columns.count) columns")
                         fact("square.dashed", p.missingCells == 0 ? "No missing cells" : "\(p.missingCells.formatted()) missing cells")
-                        fact("doc.on.doc", p.duplicates == 0 ? "No duplicate rows" : "\(p.duplicates.formatted()) duplicate rows")
+                        fact("doc.on.doc", p.duplicates == 0 ? "No duplicate rows" : "\(p.duplicates.formatted()) duplicate \(p.duplicates == 1 ? "row" : "rows")")
                     }
                 }
                 ChecksPanel()
@@ -84,8 +84,11 @@ struct ExploreScreen: View {
                         }
                     }
                 }
-                .searchable(text: $search, placement: .toolbar, prompt: "Find a column")
-                .frame(minWidth: 220, idealWidth: 270, maxWidth: 380, maxHeight: .infinity)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HStack(spacing: 6) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Find a column", text: $search).textFieldStyle(.plain); if !search.isEmpty { Button { search = "" } label: { Label("Clear", systemImage: "xmark.circle.fill") }.buttonStyle(IconStyle()) } }
+                        .padding(.horizontal, 9).frame(height: 28).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7)).padding(8).background(.bar)
+                }
+                .frame(minWidth: 220, idealWidth: 270, maxWidth: 300, maxHeight: .infinity)
                 Screen {
                     if chosen == Self.map {
                         Card("Correlation", note: "How strongly numeric columns move together. Blue is positive and red is negative.") {

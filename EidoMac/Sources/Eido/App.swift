@@ -9,7 +9,7 @@ struct EidoApp: App {
         Window("Eido", id: "main") {
             RootView()
                 .environment(store)
-                .frame(minWidth: 1040, minHeight: 660)
+                .frame(minWidth: 1100, minHeight: 660)
                 .task { await DemoMode.runIfRequested(store) }
         }
         .defaultSize(width: 1320, height: 840)

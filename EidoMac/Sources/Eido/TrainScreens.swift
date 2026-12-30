@@ -31,7 +31,7 @@ extension Algorithm.Family {
         case .boosting: return "bolt"
         case .trees: return "tree"
         case .kernel: return "circle.dashed"
-        case .neighbors: return "person.3"
+        case .neighbors: return "person.2"
         case .bayesian: return "percent"
         case .neural: return "brain"
         }
@@ -52,18 +52,14 @@ extension Recipe {
 private struct TrainBody: View {
     @Environment(Store.self) private var store
     let e: Experiment
+    @State private var lower: CGFloat = 230
     var body: some View {
         @Bindable var store = store
-        Group {
-            if store.options.mode == .compare || store.options.mode == .tune {
-                VSplitView {
-                    Group { if store.options.mode == .compare { ComparePane(e: e) } else { TunePane(e: e) } }.frame(maxWidth: .infinity, minHeight: 240, maxHeight: .infinity)
-                    TrainedPane(e: e).frame(maxWidth: .infinity, minHeight: 130, idealHeight: 220)
-                }
-            } else { TrainedPane(e: e) }
+        VStack(spacing: 0) {
+            TabBar(items: TrainOptions.Mode.allCases.map { ($0, $0.rawValue, $0.icon) }, selection: $store.options.mode)
+            Fit { panes }
         }
         .toolbar {
-            ToolbarItem(placement: .principal) { IconTabs(items: TrainOptions.Mode.allCases.map { ($0, $0.rawValue, $0.icon) }, selection: $store.options.mode) }
             ToolbarItemGroup(placement: .primaryAction) {
                 RunButton(title: action, disabled: blocked, action: run)
                 InspectorButton()
@@ -71,6 +67,13 @@ private struct TrainBody: View {
         }
         .inspector(isPresented: $store.inspector) { TrainInspector(e: e).inspectorColumnWidth(min: 270, ideal: 300, max: 400) }
         .onChange(of: store.demoTab) { if (20..<24).contains(store.demoTab) { store.options.mode = TrainOptions.Mode.allCases[store.demoTab - 20] } }
+    }
+    private var panes: some View {
+        Group {
+            if store.options.mode == .compare || store.options.mode == .tune {
+                StackedPanes(lower: $lower) { if store.options.mode == .compare { ComparePane(e: e) } else { TunePane(e: e) } } bottom: { TrainedPane(e: e) }
+            } else { TrainedPane(e: e) }
+        }
     }
     private var action: String { switch store.options.mode { case .compare: return "Compare"; case .single, .ensemble: return "Train"; case .tune: return "Tune" } }
     private var blocked: Bool {
@@ -261,7 +264,7 @@ private struct ComparePane: View {
         let s = store.leaderboard.sorted { m.isBetter($0.result?.mean[m.id] ?? .nan, than: $1.result?.mean[m.id] ?? .nan) }, best = s.first?.result
         var out = s.enumerated().map { i, r in RankedRow(row: r, rank: r.result == nil ? nil : i + 1, tied: i > 0 && best != nil && r.result?.tied(with: best!, on: m) == true) }
         if let b = store.baseline {
-            let guess = RankedRow(row: LeaderboardRow(id: RankedRow.guess, name: e.objective.isClassification ? "Guess: how common each class is" : "Guess: the average", recipe: .single("", [:]), result: b, failure: nil), rank: nil, tied: false)
+            let guess = RankedRow(row: LeaderboardRow(id: RankedRow.guess, name: e.objective.isClassification ? "Guess: class shares" : "Guess: the average", recipe: .single("", [:]), result: b, failure: nil), rank: nil, tied: false)
             out.insert(guess, at: out.firstIndex { !m.isBetter($0.row.result?.mean[m.id] ?? .nan, than: b.mean[m.id] ?? .nan) } ?? out.count)
         }
         return out
@@ -269,12 +272,12 @@ private struct ComparePane: View {
     private var table: some View {
         let rows = sort.isEmpty ? ranked : ranked.sorted(using: sort), main = store.rankMetric
         return SwiftUI.Table(rows, selection: $selection, sortOrder: $sort) {
-            TableColumn("Model", sortUsing: RankSort(key: "name")) { r in name(r) }.width(min: 230, ideal: 300)
+            TableColumn("Model", sortUsing: RankSort(key: "name")) { r in name(r) }.width(min: 240, ideal: 270)
             TableColumnForEach(e.metrics) { m in
                 TableColumn(m.id, sortUsing: RankSort(key: m.id, higherIsBetter: m.higherIsBetter)) { r in
-                    Text(number(r.row.result?.mean[m.id])).monospacedDigit().fontWeight(m == main && !r.isGuess ? .semibold : .regular).foregroundStyle(r.isGuess ? .secondary : .primary)
-                        .help("± \(number(r.row.result?.std[m.id])) across folds")
-                }.width(min: 58, ideal: 74)
+                    Text(short(r.row.result?.mean[m.id])).monospacedDigit().fontWeight(m == main && !r.isGuess ? .semibold : .regular).foregroundStyle(r.isGuess ? .secondary : .primary)
+                        .help("\(number(r.row.result?.mean[m.id])) ± \(short(r.row.result?.std[m.id], 2)) across folds")
+                }.width(min: 68, ideal: 74)
             }
             TableColumn("Seconds", sortUsing: RankSort(key: "time")) { r in Text(r.isGuess ? "" : String(format: "%.2f", r.row.result?.seconds ?? 0)).monospacedDigit().foregroundStyle(.secondary) }.width(min: 54, ideal: 64)
         }
@@ -344,9 +347,9 @@ private struct TrainedPane: View {
                             Text(m.model.name).lineLimit(1)
                             if m.opened { Tag(text: "opened", icon: "folder") }
                         }
-                    }.width(min: 230, ideal: 300)
+                    }.width(min: 160, ideal: 270)
                     TableColumnForEach(Array(e.metrics.prefix(4))) { k in
-                        TableColumn("\(k.id) holdout") { (m: ModelEntry) in Text(number(m.model.testScores[k.id])).monospacedDigit().help(m.model.cvScores[k.id].map { "Cross validation: \(number($0))" } ?? "Not cross-validated") }.width(min: 84, ideal: 104)
+                        TableColumn("\(k.id) holdout") { (m: ModelEntry) in Text(short(m.model.testScores[k.id])).monospacedDigit().help(m.model.cvScores[k.id].map { "Cross validation: \(number($0))" } ?? "Not cross-validated") }.width(min: 84, ideal: 104)
                     }
                 }
                 .contextMenu(forSelectionType: UUID.self) { ids in

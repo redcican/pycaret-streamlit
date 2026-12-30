@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Eido",
-    platforms: [.macOS("14.4")]       // sortable tables with a varying number of columns,
+    platforms: [.macOS("14.4")],      // sortable tables with a varying number of columns
     products: [
         .library(name: "EidoCore", targets: ["EidoCore"]),
         .executable(name: "Eido", targets: ["Eido"]),

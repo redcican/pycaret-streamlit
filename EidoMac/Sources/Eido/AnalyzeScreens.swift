@@ -93,20 +93,20 @@ private struct AnalyzeBody: View {
     @State private var tab = 0
     private var all: [Plot] { e.objective.isClassification ? Plot.classification : Plot.regression }
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            TabBar(items: [(0, "Trust", "checkmark.seal"), (1, "Performance", "chart.xyaxis.line"), (2, "Explain", "lightbulb")], selection: $tab)
             switch tab {
             case 0: Screen { scores; TrustPanel(e: e, m: m) }
             case 1:
                 let p = plot ?? all[0]
                 HSplitView {
-                    List(selection: Binding<Plot?>(get: { p }, set: { if let q = $0 { plot = q } })) { ForEach(all) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 320, maxHeight: .infinity)
+                    List(selection: Binding<Plot?>(get: { p }, set: { if let q = $0 { plot = q } })) { ForEach(all) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 270, maxHeight: .infinity)
                     Screen { Card(p.rawValue, note: p.note) { PlotView(e: e, m: m.model, plot: p).id(p) } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 }
             default: Screen { ExplainPanel(e: e, m: m.model) }
             }
         }
         .toolbar {
-            ToolbarItem(placement: .principal) { IconTabs(items: [(0, "Trust", "checkmark.seal"), (1, "Performance", "chart.xyaxis.line"), (2, "Explain", "lightbulb")], selection: $tab) }
             ToolbarItem(placement: .primaryAction) { Button { store.section = .predict } label: { Label("Predict", systemImage: "sparkles").labelStyle(.titleAndIcon) }.help("Use this model on new rows") }
         }
         .onChange(of: store.demoTab) {
@@ -116,7 +116,7 @@ private struct AnalyzeBody: View {
         }
     }
     private var scores: some View {
-        HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "Holdout \(k.id)", value: number(m.model.testScores[k.id]), detail: m.cv.map { "CV \(number($0.mean[k.id])) ± \(number($0.std[k.id]))" }) } }.fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 12) { ForEach(e.metrics.prefix(5)) { k in Stat(label: "Holdout \(k.id)", value: number(m.model.testScores[k.id]), detail: m.cv.map { "CV \(short($0.mean[k.id])) ± \(short($0.std[k.id], 2))" }) } }.fixedSize(horizontal: false, vertical: true)
     }
 }
 private struct PlotView: View {
@@ -339,9 +339,11 @@ struct ClusterAnalyzeScreen: View {
             if let c = store.clusters {
                 let names = c.model.labels.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" }
                 HSplitView {
-                    List(selection: Binding<View_?>(get: { kind }, set: { if let k = $0 { kind = k } })) { ForEach(View_.allCases, id: \.self) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 320, maxHeight: .infinity)
+                    List(selection: Binding<View_?>(get: { kind }, set: { if let k = $0 { kind = k } })) { ForEach(View_.allCases, id: \.self) { SideRow(title: $0.rawValue, icon: $0.icon).tag($0) } }.frame(minWidth: 200, idealWidth: 250, maxWidth: 270, maxHeight: .infinity)
                     Screen { Card(kind.rawValue, note: note) { chart(s, c, names).id("\(c.created)\(kind.rawValue)") } }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-                }.onChange(of: store.demoTab) { if (100..<106).contains(store.demoTab) { kind = View_.allCases[store.demoTab - 100] } }
+                }
+                .toolbar { ToolbarItem(placement: .primaryAction) { Button { store.section = .predict } label: { Label("Assign New Rows", systemImage: "sparkles").labelStyle(.titleAndIcon) }.help("Find the cluster of new rows") } }
+                .onChange(of: store.demoTab) { if (100..<106).contains(store.demoTab) { kind = View_.allCases[store.demoTab - 100] } }
             } else { EmptyPrompt(title: "Find clusters first", text: "Choose a method in Train.", icon: "cpu", action: "Go to Train") { store.section = .train } }
         } else { NeedsSetup() }
     }
