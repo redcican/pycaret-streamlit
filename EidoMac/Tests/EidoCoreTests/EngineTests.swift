@@ -197,8 +197,9 @@ final class EngineTests: XCTestCase {
             let a = Recipe.single("dt", ["max_depth": 4]), b = Recipe.single("ridge", [:])
             for r in [Recipe.bagging(a, count: 10), .boosting(a, count: 10), .blend([a, b], weights: [2, 1]), .stack([a, b], meta: b, passthrough: true)] {
                 let cv = try e.crossValidate(r)
-                // Guessing gives about 0 for R² and 0.33 for accuracy. This split of Elongation is a hard one, most give R² near 0.55.
-                XCTAssertGreaterThan(cv.mean[k]!, k == "R2" ? 0.2 : 0.8, r.title(e.objective))
+                // One split of a small file can be a hard one, so three different splits are averaged.
+                let more = try [1, 2].map { seed in try (k == "R2" ? elongation { $0.seed = seed } : iris { $0.seed = seed }).crossValidate(r).mean[k]! }
+                XCTAssertGreaterThan((cv.mean[k]! + more[0] + more[1]) / 3, k == "R2" ? 0.3 : 0.8, r.title(e.objective))
                 let m = try e.train(r, cv: cv)
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 defer { try? FileManager.default.removeItem(at: url) }
