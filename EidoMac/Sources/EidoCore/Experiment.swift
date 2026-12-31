@@ -750,7 +750,9 @@ public struct TrainedClusters: Codable, Sendable {
     public let created: Date
     public func score(_ t: Table) throws -> Table {
         let l = model.assign(try prep.transform(t))
-        return Table(columns: t.columns + [Column(name: "Cluster", values: .text(l.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" }))])
+        var name = "Cluster"
+        while t[name] != nil { name += "_" }        // a file that was scored before keeps its old column
+        return Table(columns: t.columns + [Column(name: name, values: .text(l.map { $0 < 0 ? "Noise" : "Cluster \($0 + 1)" }))])
     }
     public static func load(_ url: URL) throws -> TrainedClusters { try PropertyListDecoder().decode(TrainedClusters.self, from: Data(contentsOf: url)) }
     public func save(to url: URL) throws {

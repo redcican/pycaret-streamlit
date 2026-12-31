@@ -93,7 +93,12 @@ final class Store {
     var showExamples = false
     var designTab = 0
     var generated: EidoCore.Table?
-    var scored: EidoCore.Table?
+    var scored: Scored?
+    /// A file with its predictions, which are the last columns.
+    struct Scored: Sendable {
+        let table: EidoCore.Table, answers: [String]
+        init(_ t: EidoCore.Table, inputs: Int) { table = t; answers = Array(t.names.dropFirst(inputs)) }
+    }
 
     var demoTab = 0             // lets the self check switch tabs
     var busy: String?
@@ -176,6 +181,12 @@ final class Store {
         // The answer to predict would shape the clusters if it stayed among the inputs.
         if kind == .clustering { config.ignored.insert(target) } else if task == .clustering { config.ignored.remove(target) }
         task = kind
+    }
+    /// What is being predicted, named at the top of every screen. A model from a file can have a target of its own.
+    var goal: String? {
+        if task == .clustering { return nil }
+        if let c = current, c.opened, [.analyze, .predict, .design].contains(section) { return c.model.target }
+        return table == nil || target.isEmpty ? nil : target
     }
     /// A number can be a class as well, but text can never be a regression target.
     func allows(_ kind: TaskKind) -> Bool { kind != .regression || table?[target]?.isNumeric != false }

@@ -10,7 +10,7 @@ extension Color {
     }
     static let surface = Color(light: 0xf6f6f7, dark: 0x111112)
     static let panel = Color(light: 0xffffff, dark: 0x191919)
-    /// The column to predict, wherever columns are listed. Blue already means selected.
+    /// The column to predict and what a model predicts for it. Blue already means selected.
     static let target = Color(light: 0x8a35d6, dark: 0xc08cff)
     static let good = Color(light: 0x0aac23, dark: 0x0aac23)
     static let warning = Color(light: 0xfbb315, dark: 0xfbb315)
@@ -147,16 +147,22 @@ struct MultiPicker: View {
 }
 
 /// Native data table: columns resize, and cells can be selected and copied row by row.
+extension EidoCore.Table {
+    /// The same table with some columns moved to the front, where they are seen without scrolling.
+    func leading(_ first: [String]) -> EidoCore.Table { EidoCore.Table(columns: first.compactMap { self[$0] } + columns.filter { !first.contains($0.name) }) }
+}
 struct DataGrid: View {
     let table: EidoCore.Table
     var limit = 200
     var fills = false           // take all the space there is instead of a preview's height
-    var target: String?
+    var target: String?         // the column to predict
+    var predicted: String?      // what a model says it is
+    var extra: Set<String> = [] // ranges and probabilities of that prediction
     var wide: String?           // a column with longer texts
     var body: some View {
         let rows = min(limit, table.rowCount)
         VStack(alignment: .leading, spacing: 6) {
-            GridView(table: table, rows: rows, target: target, wide: wide)
+            GridView(table: table, rows: rows, target: target, predicted: predicted, extra: extra, wide: wide)
                 .frame(minHeight: fills ? 200 : nil, maxHeight: fills ? .infinity : nil).frame(height: fills ? nil : min(320, CGFloat(rows) * 24 + 40))
             if table.rowCount > rows { Text("Showing the first \(rows) of \(table.rowCount.formatted()) rows").font(.caption).foregroundStyle(.secondary).padding(.horizontal, fills ? 14 : 0).padding(.bottom, fills ? 6 : 0) }
         }
@@ -165,7 +171,9 @@ struct DataGrid: View {
 /// The rows of a DataGrid. SwiftUI's own table lays out every cell by itself, which stops the window for seconds on wide files.
 private struct GridView: NSViewRepresentable {
     let table: EidoCore.Table, rows: Int
-    let target: String?, wide: String?
+    let target: String?, predicted: String?, extra: Set<String>, wide: String?
+    /// How strongly a column is tinted. The prediction stands out most.
+    func tint(_ name: String) -> CGFloat? { name == predicted ? 0.24 : name == target ? 0.16 : extra.contains(name) ? 0.07 : nil }
     func makeCoordinator() -> Source { Source(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let t = CopyTable(), scroll = NSScrollView()
@@ -181,24 +189,26 @@ private struct GridView: NSViewRepresentable {
         guard let t = scroll.documentView as? NSTableView else { return }
         let old = context.coordinator.grid
         context.coordinator.grid = self
-        if old.table.names != table.names || old.target != target || old.wide != wide { context.coordinator.fill(t) }
+        if old.table.names != table.names || old.target != target || old.predicted != predicted || old.extra != extra || old.wide != wide { context.coordinator.fill(t) }
         t.reloadData()
         // A newly chosen target comes into view, as it is often the last of many columns.
-        if old.table.names == table.names, old.target != target, let i = context.coordinator.marked { t.scrollColumnToVisible(i) }
+        if old.target != target || old.predicted != predicted, let i = context.coordinator.marks.first?.column { t.scrollColumnToVisible(i) }
     }
     @MainActor final class Source: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var grid: GridView
         init(_ g: GridView) { grid = g }
         func fill(_ t: NSTableView) {
             for c in t.tableColumns { t.removeTableColumn(c) }
+            marks = grid.table.columns.enumerated().compactMap { i, c in grid.tint(c.name).map { (i + 1, $0) } }
             for i in -1..<grid.table.columns.count {
                 let c = NSTableColumn(identifier: .init("\(i)"))
                 c.minWidth = i < 0 ? 40 : 50; c.width = i < 0 ? 44 : 96
                 if i >= 0 {
                     let name = grid.table.columns[i].name
-                    c.title = name == grid.target ? "◎ \(name)" : name; c.headerToolTip = name == grid.target ? "\(name), the column to predict" : name
-                    if name == grid.target {
-                        c.headerCell.attributedStringValue = NSAttributedString(string: c.title, attributes: [.foregroundColor: NSColor(Color.target), .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .bold)])
+                    c.title = name == grid.predicted ? "✦ \(name)" : name == grid.target ? "◎ \(name)" : name
+                    c.headerToolTip = name == grid.predicted ? "\(name), from the model" : name == grid.target ? "\(name), the column to predict" : name
+                    if grid.tint(name) != nil {
+                        c.headerCell.attributedStringValue = NSAttributedString(string: c.title, attributes: [.foregroundColor: NSColor(Color.target), .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: grid.extra.contains(name) ? .regular : .bold)])
                     }
                     c.width = name == grid.wide ? 190 : min(190, max(96, ceil(c.headerCell.cellSize.width) + 12))
                 } else { c.title = "" }
@@ -207,15 +217,15 @@ private struct GridView: NSViewRepresentable {
         }
         func text(_ rows: IndexSet) -> String { rows.map { i in grid.table.columns.map { $0.string(i) ?? "" }.joined(separator: "\t") }.joined(separator: "\n") }
         func numberOfRows(in tableView: NSTableView) -> Int { grid.rows }
-        /// The place of the target among the table's columns, after the row numbers.
-        var marked: Int? { grid.target.flatMap { n in grid.table.columns.firstIndex { $0.name == n } }.map { $0 + 1 } }
-        func tableView(_ t: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { let v = BandRow(); v.marked = marked; return v }
+        /// The places of the tinted columns, after the row numbers.
+        private(set) var marks: [(column: Int, tint: CGFloat)] = []
+        func tableView(_ t: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { let v = BandRow(); v.marks = marks; return v }
         func tableViewColumnDidResize(_ n: Notification) { (n.object as? NSTableView)?.enumerateAvailableRowViews { v, _ in v.needsDisplay = true } }
         func tableView(_ t: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
             guard let column, let j = Int(column.identifier.rawValue), j < grid.table.columns.count, row < grid.rows else { return nil }
-            let id = NSUserInterfaceItemIdentifier("cell"), cell = t.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? {
+            let strong = j >= 0 && grid.table.columns[j].name == grid.predicted, id = NSUserInterfaceItemIdentifier(strong ? "strong" : "cell"), cell = t.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? {
                 let v = NSTableCellView(), f = NSTextField(labelWithString: "")
-                f.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular); f.lineBreakMode = .byTruncatingTail
+                f.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: strong ? .semibold : .regular); f.lineBreakMode = .byTruncatingTail
                 f.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(f); v.textField = f; v.identifier = id
                 NSLayoutConstraint.activate([f.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 2), f.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -2), f.centerYAnchor.constraint(equalTo: v.centerYAnchor)])
                 return v
@@ -229,15 +239,17 @@ private struct GridView: NSViewRepresentable {
             return cell
         }
     }
-    /// A row that tints its part of the target column, so that the column reads as one band.
+    /// A row that tints its part of the marked columns, so that each reads as one band.
     final class BandRow: NSTableRowView {
-        var marked: Int?
+        var marks: [(column: Int, tint: CGFloat)] = []
         override func drawBackground(in dirty: NSRect) {
             super.drawBackground(in: dirty)
-            guard let marked, let t = superview as? NSTableView, marked < t.numberOfColumns else { return }
-            let r = t.rect(ofColumn: marked)
-            NSColor(Color.target).withAlphaComponent(0.16).setFill()
-            NSRect(x: r.minX, y: 0, width: r.width, height: bounds.height).intersection(dirty).fill(using: .sourceOver)
+            guard let t = superview as? NSTableView else { return }
+            for m in marks where m.column < t.numberOfColumns {
+                let r = t.rect(ofColumn: m.column)
+                NSColor(Color.target).withAlphaComponent(m.tint).setFill()
+                NSRect(x: r.minX, y: 0, width: r.width, height: bounds.height).intersection(dirty).fill(using: .sourceOver)
+            }
         }
     }
     final class CopyTable: NSTableView, NSMenuItemValidation {
@@ -366,14 +378,16 @@ struct Histogram: View {
     let values: [Double]
     let label: String
     var height: CGFloat = 220
+    var color = Color.series[0]
     var body: some View {
         let p = DataProfile(EidoCore.Table(columns: [Column(name: label, values: .numeric(values))])).columns[0]
-        ColumnBars(profile: p).frame(height: height)
+        ColumnBars(profile: p, color: color).frame(height: height)
     }
 }
 struct ColumnBars: View {
     let profile: ColumnProfile
     var axes = true
+    var color = Color.series[0]
     var body: some View {
         // Even an empty axis label takes up room, so small tiles leave the labels out.
         if axes { bars.chartXAxisLabel(profile.name).chartYAxisLabel("Rows") } else { bars.chartXAxis(.hidden).chartYAxis(.hidden) }
@@ -381,8 +395,8 @@ struct ColumnBars: View {
     private var bars: some View {
         Chart(profile.bins) { b in
             if profile.isNumeric {
-                RectangleMark(xStart: .value("From", b.low), xEnd: .value("To", b.high), yStart: .value("Rows", 0), yEnd: .value("Rows", b.count)).foregroundStyle(Color.series[0]).cornerRadius(2)
-            } else { BarMark(x: .value("Value", b.label), y: .value("Rows", b.count), width: .automatic).foregroundStyle(Color.series[0]).cornerRadius(3) }
+                RectangleMark(xStart: .value("From", b.low), xEnd: .value("To", b.high), yStart: .value("Rows", 0), yEnd: .value("Rows", b.count)).foregroundStyle(color).cornerRadius(2)
+            } else { BarMark(x: .value("Value", b.label), y: .value("Rows", b.count), width: .automatic).foregroundStyle(color).cornerRadius(3) }
         }
         .modifier(BinScale(profile: profile))
     }

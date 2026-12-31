@@ -74,7 +74,7 @@ struct RootView: View {
                 .overlay(alignment: .bottom) { if store.busy != nil { BusyBar().transition(.move(edge: .bottom).combined(with: .opacity)) } }
                 .animation(.snappy(duration: 0.25), value: store.busy != nil)
                 .navigationTitle(store.section.rawValue)
-                .navigationSubtitle(store.fileName ?? "")
+                .navigationSubtitle([store.fileName, store.goal.map { "predicting \($0)" }].compactMap { $0 }.joined(separator: ", "))
                 .toolbar {
                     ToolbarItemGroup(placement: .navigation) {
                         Button { store.step(-1) } label: { Label("Previous Step", systemImage: "chevron.left") }.help("Previous step (⌘[)").disabled(store.section == store.steps.first)

@@ -44,9 +44,10 @@ struct DataScreen: View {
                 ChecksPanel()
             }.padding(16)
             Divider()
-            PaneHeader(title: store.fileName ?? "Data", icon: "tablecells", note: store.task == .clustering ? nil : "The colored column ◎ is the one to predict") { EmptyView() }
+            PaneHeader(title: store.fileName ?? "Data", icon: "tablecells", note: store.task == .clustering ? nil : "\(store.target) ◎ is the column to predict, shown first") { EmptyView() }
             Divider()
-            DataGrid(table: t, fills: true, target: store.task == .clustering ? nil : store.target)
+            let goal = store.task == .clustering ? nil : store.target
+            DataGrid(table: t.leading(goal.map { [$0] } ?? []), fills: true, target: goal)
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -71,7 +72,7 @@ struct ExploreScreen: View {
                 List(selection: $chosen) {
                     if p.columns.count > 1 {
                         SwiftUI.Section("Overview") {
-                            if store.task != .clustering { SideRow(title: "Related to \(store.target)", icon: "scope", detail: "Each column against it").tag(Self.related) }
+                            if store.task != .clustering { SideRow(title: "Related to \(store.target)", icon: "scope", detail: "Each column against it", color: chosen != Self.related ? .target : nil).tag(Self.related) }
                             SideRow(title: "Correlation", icon: "square.grid.3x3.fill", detail: "Every pair of columns").tag(Self.map)
                             SideRow(title: "Data Map", icon: "map", detail: "All rows in one picture").tag(Self.spread)
                             SideRow(title: "Unusual Rows", icon: "exclamationmark.magnifyingglass", detail: "Rows unlike the rest").tag(Self.unusual)
@@ -84,7 +85,7 @@ struct ExploreScreen: View {
                                 // On the blue of a selected row the usual white is easier to read.
                                 SideRow(title: c.name, icon: goal ? "scope" : c.isNumeric ? "number" : "tag", detail: goal ? "to predict" : c.notes.first ?? (c.missing > 0 ? "\(c.missing) missing" : "\(c.distinct) distinct"), color: goal && chosen != c.name ? .target : nil)
                                 Spacer(minLength: 4)
-                                ColumnBars(profile: c, axes: false).frame(width: 54, height: 24).allowsHitTesting(false)
+                                ColumnBars(profile: c, axes: false, color: goal ? .target : .series[0]).frame(width: 54, height: 24).allowsHitTesting(false)
                             }.tag(c.name)
                             .contextMenu {
                                 if store.config.ignored.contains(c.name) { Button("Use Column", systemImage: "eye") { store.config.ignored.remove(c.name) } }
@@ -133,7 +134,7 @@ struct ExploreScreen: View {
                 }
             }
             ForEach(c.notes, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
-            Card { ColumnBars(profile: c).frame(height: 220) }
+            Card { ColumnBars(profile: c, color: c.name == store.target && store.task != .clustering ? .target : .series[0]).frame(height: 220) }
             RelationCard(column: c.name).id(c.name)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], spacing: 10) {
                 Stat(label: "Missing", value: c.missing.formatted()); Stat(label: "Distinct", value: c.distinct.formatted())

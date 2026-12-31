@@ -227,7 +227,7 @@ struct TrustPanel: View {
                 Image(systemName: worst == 0 ? "checkmark.seal.fill" : (worst == 1 ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")).font(.system(size: 34)).foregroundStyle(color(worst)).symbolEffect(.bounce, value: m.id)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(headline(points, worst)).font(.title3.weight(.semibold))
-                    Text("\(m.model.name), predicting \(m.model.target)").foregroundStyle(.secondary)
+                    HStack(spacing: 8) { Text(m.model.name).foregroundStyle(.secondary); Tag(text: "predicts \(m.model.target)", icon: "scope", color: .target) }
                 }
             }
             ForEach(points) { p in

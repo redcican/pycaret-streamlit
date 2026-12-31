@@ -33,7 +33,8 @@ struct PredictScreen: View {
         Card("Predict one row", note: store.task == .clustering ? store.clusters?.name : store.current?.model.name) {
             HStack(alignment: .top, spacing: 24) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 14)], spacing: 10) { ForEach(fields) { FieldInput(field: $0, text: bind($0)) } }.frame(maxWidth: .infinity)
-                result.frame(width: 260, alignment: .leading)
+                result.padding(12).frame(width: 280, alignment: .leading)
+                    .background(Color.target.opacity(single == nil && singleCluster == nil ? 0 : 0.1), in: RoundedRectangle(cornerRadius: 10))
             }.onSubmit { predict(fields) }
             HStack { Button("Reset Values", systemImage: "arrow.counterclockwise") { reset() }.disabled(values.isEmpty).help("Back to typical values"); Spacer() }
         }
@@ -63,13 +64,13 @@ struct PredictScreen: View {
     }
     @ViewBuilder private var result: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let c = singleCluster { Text("Cluster").font(.caption).foregroundStyle(.secondary); Text(c).font(.system(size: 30, weight: .semibold)) }
+            if let c = singleCluster { Text("Cluster").font(.caption).foregroundStyle(.secondary); Text(c).font(.system(size: 30, weight: .semibold)).foregroundStyle(Color.target) }
             else if let p = single, let m = store.current?.model {
                 Text("Predicted \(m.target)").font(.caption).foregroundStyle(.secondary)
-                Text(m.objective.isClassification ? p.label : number(p.value)).font(.system(size: 34, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.5)
+                Text(m.objective.isClassification ? p.label : number(p.value)).font(.system(size: 34, weight: .semibold)).foregroundStyle(Color.target).lineLimit(1).minimumScaleFactor(0.5)
                 if let i = p.interval { Text("\(coverage.formatted(.percent)) range: \(number(i.lowerBound)) to \(number(i.upperBound))").font(.callout) }
                 ForEach(p.probabilities.indices.sorted { p.probabilities[$0] > p.probabilities[$1] }.prefix(5), id: \.self) { k in
-                    HStack { Text(m.classes[k]).lineLimit(1); ProgressView(value: min(1, max(0, p.probabilities[k]))); Text(p.probabilities[k].formatted(.percent.precision(.fractionLength(0)))).monospacedDigit().frame(width: 40, alignment: .trailing) }.font(.caption)
+                    HStack { Text(m.classes[k]).lineLimit(1); ProgressView(value: min(1, max(0, p.probabilities[k]))).tint(Color.target); Text(p.probabilities[k].formatted(.percent.precision(.fractionLength(0)))).monospacedDigit().frame(width: 40, alignment: .trailing) }.font(.caption)
                 }
                 if p.plausible.count > 1 { Text("Not clear-cut. At \(coverage.formatted(.percent)) confidence it could be \(p.plausible.joined(separator: " or ")).").font(.caption).foregroundStyle(.secondary) }
             } else { Label("Set the values and choose Predict.", systemImage: "sparkles").foregroundStyle(.secondary) }
@@ -94,20 +95,25 @@ struct PredictScreen: View {
                 Button("Choose File…", systemImage: "doc") { pick() }
                 if store.table != nil { Button("Use the Open Data", systemImage: "tablecells") { if let t = store.table { score(t) } } }
                 Spacer()
-                if let s = store.scored { Button("Export…", systemImage: "square.and.arrow.up") { store.export(s, name: "prediction") } }
+                if let s = store.scored { Button("Export…", systemImage: "square.and.arrow.up") { store.export(s.table, name: "prediction") } }
             }
-            if let s = store.scored { DataGrid(table: s) }
+            if let s = store.scored {
+                // Next to the prediction, the true value is easy to compare when the file has it.
+                let truth = store.task == .clustering ? nil : store.current?.model.target
+                DataGrid(table: s.table.leading(Array(s.answers.prefix(1)) + (truth.map { [$0] } ?? []) + Array(s.answers.dropFirst())), target: truth, predicted: s.answers.first, extra: Set(s.answers.dropFirst()))
+                Text("✦ \(s.answers.first ?? "") is the model's answer\(truth.map { s.table[$0] == nil ? "" : ", next to the true \($0) ◎ from the file" } ?? ""). An exported file keeps its own column order, with the predictions last.").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
     private func pick() { if let u = store.chooseFile(Store.dataTypes) { score { try EidoCore.Table.load(u) } } }
     private func score(_ t: EidoCore.Table) { score { t } }
     private func score(_ load: @escaping () throws -> EidoCore.Table) {
         let m = store.current?.model, c = store.clusters, clustering = store.task == .clustering, q = coverage, id = store.currentID
-        store.run("Predicting", { () -> EidoCore.Table in
+        store.run("Predicting", { () -> Store.Scored in
             let t = try load()
-            if clustering, let c { return try c.score(t) }
+            if clustering, let c { return Store.Scored(try c.score(t), inputs: t.columns.count) }
             guard let m else { throw EidoError("Select a model first.") }
-            return try m.score(t, coverage: q)
+            return Store.Scored(try m.score(t, coverage: q), inputs: t.columns.count)
         }) { if store.currentID == id && store.clusters?.created == c?.created { store.scored = $0 } }     // the model may have changed meanwhile
     }
 }
@@ -212,7 +218,7 @@ private struct DesignBody: View {
         let t = EidoCore.Table(columns: [Column(name: "Predicted \(e.target)", values: .numeric(f.predictions)), Column(name: "Distance from real rows", values: .numeric(f.distance))] + f.suggestions.columns)
         return Card("Suggestions", note: "These are model predictions, not guarantees. Check them in practice, especially when the distance from real rows is large.") {
             if let best = f.predictions.first { Gauge(best: best, start: e.y[row], range: (e.y.min()!)...(e.y.max()!), wanted: goal == .reach ? wanted : nil) }
-            DataGrid(table: t)
+            DataGrid(table: t, predicted: "Predicted \(e.target)")
             HStack { Spacer(); Button("Export…", systemImage: "square.and.arrow.up") { store.export(t, name: "suggestions") } }
         }
     }
@@ -223,7 +229,7 @@ private struct DesignBody: View {
             Chart {
                 BarMark(xStart: .value("v", range.lowerBound), xEnd: .value("v", range.upperBound), y: .value("r", ""), height: .fixed(10)).foregroundStyle(Color.primary.opacity(0.08)).cornerRadius(5)
                 PointMark(x: .value("v", start), y: .value("r", "")).foregroundStyle(Color.other).symbolSize(120).annotation(position: .bottom) { Text("Start \(number(start))").font(.caption) }
-                PointMark(x: .value("v", best), y: .value("r", "")).foregroundStyle(Color.series[0]).symbolSize(160).annotation(position: .top) { Text("Best \(number(best))").font(.caption.weight(.semibold)) }
+                PointMark(x: .value("v", best), y: .value("r", "")).foregroundStyle(Color.target).symbolSize(160).annotation(position: .top) { Text("Best \(number(best))").font(.caption.weight(.semibold)) }
                 if let wanted { RuleMark(x: .value("v", wanted)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4])) }
             }.chartYAxis(.hidden).chartXScale(domain: (min(range.lowerBound, best) - pad)...(max(range.upperBound, best) + pad)).frame(height: 110)
         }
@@ -246,10 +252,10 @@ private struct DesignBody: View {
         if let g = store.generated {
             let p = g["Prediction"]?.numbers ?? []
             Card("Generated rows") {
-                Histogram(values: p, label: "Predicted \(e.target)")
+                Histogram(values: p, label: "Predicted \(e.target)", color: .target)
                 HStack { NumberRow(label: "Closest to", value: $wanted).fixedSize(); Spacer(); Button("Export All…", systemImage: "square.and.arrow.up") { store.export(g, name: "generated") } }
                 Text("Five rows closest to \(number(wanted))").font(.callout.weight(.medium))
-                DataGrid(table: EidoCore.Table(columns: g.columns.filter { $0.name == "Prediction" } + g.columns.filter { $0.name != "Prediction" }).select(rows: InverseDesigner.nearest(p, to: wanted)))
+                DataGrid(table: g.leading(["Prediction", "Lower", "Upper"]).select(rows: InverseDesigner.nearest(p, to: wanted)), predicted: "Prediction", extra: ["Lower", "Upper"])
             }
         }
     }

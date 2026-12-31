@@ -28,6 +28,8 @@ swift test -c release -Xswiftc -enable-testing
 4. **Analyze** shows whether you can trust it and what it relies on.
 5. **Predict** new rows, then keep the model as a file.
 
+The column to predict (◎) and a model's predictions (✦) are purple on every screen and come first in the tables. Exported files keep the column order of your file.
+
 Changing a setting in Prepare keeps the models you trained, marked with a clock. Choosing another file, target or task clears them, and Eido asks first.
 
 ## Where the original features went

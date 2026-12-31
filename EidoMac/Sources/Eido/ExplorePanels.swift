@@ -159,7 +159,8 @@ struct RelationCard: View {
             Card {
                 HStack {
                     Label("Compare With", systemImage: "chart.dots.scatter").font(.headline)
-                    Picker("Compare With", selection: Binding(get: { other }, set: { picked = $0 })) { ForEach(others, id: \.self) { Text($0 == target ? "\($0) (to predict)" : $0).tag($0) } }.labelsHidden().fixedSize()
+                    Picker("Compare With", selection: Binding(get: { other }, set: { picked = $0 })) { ForEach(others, id: \.self) { Text($0).tag($0) } }.labelsHidden().fixedSize()
+                    if other == target { Tag(text: "to predict", icon: "scope", color: .target) }
                     Spacer()
                 }
                 if let xc, let yc {
@@ -322,7 +323,8 @@ struct UnusualPanel: View {
                             Button { store.export(found, name: "unusual rows") } label: { Label("Export", systemImage: "square.and.arrow.up") }.buttonStyle(IconStyle()).help("Save these rows as CSV or Excel").disabled(store.busy != nil)
                         }
                         Divider()
-                        DataGrid(table: found, fills: true, target: store.task == .clustering ? nil : store.target, wide: found.names[2])
+                        let goal = store.task == .clustering ? nil : store.target
+                        DataGrid(table: found.leading(Array(found.names.prefix(3)) + (goal.map { [$0] } ?? [])), fills: true, target: goal, wide: found.names[2])
                         Divider()
                         HStack {
                             Text("The \(u.entries.count.formatted()) most unusual of \(u.looked.formatted())\(u.looked < t.rowCount ? " random" : "") rows, from \(u.columns) number columns")

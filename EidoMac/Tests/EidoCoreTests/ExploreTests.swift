@@ -110,6 +110,16 @@ final class ExploreTests: XCTestCase {
 
 /// Reading files and dates, and the settings that choose themselves.
 final class FlowTests: XCTestCase {
+    /// Scoring a file twice must not leave two columns with one name.
+    func testScoringTwiceKeepsColumnNamesApart() throws {
+        var r = SeededRandom(3)
+        let t = Table(columns: ["a", "b"].map { Column(name: $0, values: .numeric((0..<60).map { Double($0 % 2) * 9 + r.normal() })) })
+        let s = try ClusterStudy(table: t, config: PrepConfig())
+        let c = try s.fit("kmeans", k: 2)
+        let once = try c.score(t), twice = try c.score(once)
+        XCTAssertEqual(once.names, ["a", "b", "Cluster"]); XCTAssertEqual(twice.names, ["a", "b", "Cluster", "Cluster_"])
+        XCTAssertEqual(twice["Cluster"], once["Cluster"])
+    }
     func testDatesInManyForms() {
         let want = Dates.Stamp(year: 2024, month: 3, day: 31, hour: 14, minute: 5, second: 0)
         XCTAssertEqual(Dates.parse("2024-03-31 14:05:00", .yearFirst), want)
