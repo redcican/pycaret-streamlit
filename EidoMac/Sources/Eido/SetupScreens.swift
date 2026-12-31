@@ -29,7 +29,8 @@ struct DataScreen: View {
                 HStack(spacing: 10) { ForEach(Store.TaskKind.allCases) { k in ChoiceTile(title: k.rawValue, text: k.hint, icon: k.icon, selected: store.task == k, disabled: !store.allows(k)) { store.choose(task: k) }.help(store.allows(k) ? k.hint : "\(store.target) holds text, and regression needs a number") } }.fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 18) {
                     if store.task != .clustering {
-                        Picker(selection: Binding(get: { store.target }, set: { n in DispatchQueue.main.async { store.choose(target: n) } })) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "tag").tag(n) } } label: { Label("Predict", systemImage: "scope") }.fixedSize()
+                        Picker(selection: Binding(get: { store.target }, set: { n in DispatchQueue.main.async { store.choose(target: n) } })) { ForEach(t.names, id: \.self) { n in Label(n, systemImage: t[n]!.isNumeric ? "number" : "tag").tag(n) } } label: { Label("Predict", systemImage: "scope").fontWeight(.semibold).foregroundStyle(Color.target) }.fixedSize()
+                            .padding(.horizontal, 10).padding(.vertical, 5).background(Color.target.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
                     }
                     if let p = store.profile {
                         fact("tablecells", "\(p.rows.formatted()) rows, \(p.columns.count) columns")
@@ -43,7 +44,7 @@ struct DataScreen: View {
                 ChecksPanel()
             }.padding(16)
             Divider()
-            PaneHeader(title: store.fileName ?? "Data", icon: "tablecells", note: store.task == .clustering ? nil : "◎ marks the column to predict") { EmptyView() }
+            PaneHeader(title: store.fileName ?? "Data", icon: "tablecells", note: store.task == .clustering ? nil : "The colored column ◎ is the one to predict") { EmptyView() }
             Divider()
             DataGrid(table: t, fills: true, target: store.task == .clustering ? nil : store.target)
         }
@@ -78,8 +79,10 @@ struct ExploreScreen: View {
                     }
                     SwiftUI.Section("Columns") {
                         ForEach(p.columns.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { c in
+                            let goal = c.name == store.target && store.task != .clustering
                             HStack {
-                                SideRow(title: c.name, icon: c.isNumeric ? "number" : "tag", detail: c.notes.first ?? (c.missing > 0 ? "\(c.missing) missing" : "\(c.distinct) distinct"))
+                                // On the blue of a selected row the usual white is easier to read.
+                                SideRow(title: c.name, icon: goal ? "scope" : c.isNumeric ? "number" : "tag", detail: goal ? "to predict" : c.notes.first ?? (c.missing > 0 ? "\(c.missing) missing" : "\(c.distinct) distinct"), color: goal && chosen != c.name ? .target : nil)
                                 Spacer(minLength: 4)
                                 ColumnBars(profile: c, axes: false).frame(width: 54, height: 24).allowsHitTesting(false)
                             }.tag(c.name)
@@ -122,7 +125,7 @@ struct ExploreScreen: View {
         Group {
             HStack(spacing: 10) {
                 Label(c.name, systemImage: c.isNumeric ? "number" : "tag").font(.title2.weight(.semibold))
-                if c.name == store.target && store.task != .clustering { Tag(text: "to predict", icon: "scope", color: .accentColor) }
+                if c.name == store.target && store.task != .clustering { Tag(text: "to predict", icon: "scope", color: .target) }
                 Spacer()
                 if c.name != store.target || store.task == .clustering {
                     let off = store.config.ignored.contains(c.name)

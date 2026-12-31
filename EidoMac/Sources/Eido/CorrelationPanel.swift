@@ -125,7 +125,7 @@ private struct CorrelationPlot: View {
         let gap: CGFloat = min(cell.width, cell.height) > 24 ? 2 : 1, font = Font.system(size: min(13, max(9, min(cell.height * 0.45, cell.width * 0.27)))).monospacedDigit(), shows = cell.width >= 30 && cell.height >= 14
         func label(_ i: Int, _ width: CGFloat) -> GraphicsContext.ResolvedText {
             let s = map.names[order[i]], room = max(3, Int(width / 6.2)), on = hover?.row == i || hover?.col == i
-            return c.resolve(Text(s.count > room ? s.prefix(room - 1) + "…" : s).font(.system(size: 11, weight: s == target || on ? .semibold : .regular)).foregroundStyle(s == target ? Color.accentColor : (on ? Color.primary : Color.secondary)))
+            return c.resolve(Text(s.count > room ? s.prefix(room - 1) + "…" : s).font(.system(size: 11, weight: s == target || on ? .semibold : .regular)).foregroundStyle(s == target ? Color.target : (on ? Color.primary : Color.secondary)))
         }
         for i in order.indices {
             let y = top + cell.height * CGFloat(i), x = left + cell.width * CGFloat(i)

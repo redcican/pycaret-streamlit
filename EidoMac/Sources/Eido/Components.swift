@@ -10,6 +10,8 @@ extension Color {
     }
     static let surface = Color(light: 0xf6f6f7, dark: 0x111112)
     static let panel = Color(light: 0xffffff, dark: 0x191919)
+    /// The column to predict, wherever columns are listed. Blue already means selected.
+    static let target = Color(light: 0x8a35d6, dark: 0xc08cff)
     static let good = Color(light: 0x0aac23, dark: 0x0aac23)
     static let warning = Color(light: 0xfbb315, dark: 0xfbb315)
     /// Validated color-vision-safe order. Never cycled: later series fold into "Other".
@@ -181,6 +183,8 @@ private struct GridView: NSViewRepresentable {
         context.coordinator.grid = self
         if old.table.names != table.names || old.target != target || old.wide != wide { context.coordinator.fill(t) }
         t.reloadData()
+        // A newly chosen target comes into view, as it is often the last of many columns.
+        if old.table.names == table.names, old.target != target, let i = context.coordinator.marked { t.scrollColumnToVisible(i) }
     }
     @MainActor final class Source: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var grid: GridView
@@ -192,7 +196,10 @@ private struct GridView: NSViewRepresentable {
                 c.minWidth = i < 0 ? 40 : 50; c.width = i < 0 ? 44 : 96
                 if i >= 0 {
                     let name = grid.table.columns[i].name
-                    c.title = name == grid.target ? "◎ \(name)" : name; c.headerToolTip = name
+                    c.title = name == grid.target ? "◎ \(name)" : name; c.headerToolTip = name == grid.target ? "\(name), the column to predict" : name
+                    if name == grid.target {
+                        c.headerCell.attributedStringValue = NSAttributedString(string: c.title, attributes: [.foregroundColor: NSColor(Color.target), .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .bold)])
+                    }
                     c.width = name == grid.wide ? 190 : min(190, max(96, ceil(c.headerCell.cellSize.width) + 12))
                 } else { c.title = "" }
                 t.addTableColumn(c)
@@ -200,6 +207,10 @@ private struct GridView: NSViewRepresentable {
         }
         func text(_ rows: IndexSet) -> String { rows.map { i in grid.table.columns.map { $0.string(i) ?? "" }.joined(separator: "\t") }.joined(separator: "\n") }
         func numberOfRows(in tableView: NSTableView) -> Int { grid.rows }
+        /// The place of the target among the table's columns, after the row numbers.
+        var marked: Int? { grid.target.flatMap { n in grid.table.columns.firstIndex { $0.name == n } }.map { $0 + 1 } }
+        func tableView(_ t: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { let v = BandRow(); v.marked = marked; return v }
+        func tableViewColumnDidResize(_ n: Notification) { (n.object as? NSTableView)?.enumerateAvailableRowViews { v, _ in v.needsDisplay = true } }
         func tableView(_ t: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
             guard let column, let j = Int(column.identifier.rawValue), j < grid.table.columns.count, row < grid.rows else { return nil }
             let id = NSUserInterfaceItemIdentifier("cell"), cell = t.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? {
@@ -216,6 +227,17 @@ private struct GridView: NSViewRepresentable {
             cell.textField?.textColor = s == nil ? .tertiaryLabelColor : .labelColor
             cell.toolTip = c?.isNumeric == false ? s : nil
             return cell
+        }
+    }
+    /// A row that tints its part of the target column, so that the column reads as one band.
+    final class BandRow: NSTableRowView {
+        var marked: Int?
+        override func drawBackground(in dirty: NSRect) {
+            super.drawBackground(in: dirty)
+            guard let marked, let t = superview as? NSTableView, marked < t.numberOfColumns else { return }
+            let r = t.rect(ofColumn: marked)
+            NSColor(Color.target).withAlphaComponent(0.16).setFill()
+            NSRect(x: r.minX, y: 0, width: r.width, height: bounds.height).intersection(dirty).fill(using: .sourceOver)
         }
     }
     final class CopyTable: NSTableView, NSMenuItemValidation {

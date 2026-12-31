@@ -142,9 +142,11 @@ struct StackedPanes<Top: View, Bottom: View>: View {
 struct SideRow: View {
     let title: String, icon: String
     var detail: String?
+    var color: Color?
     var body: some View {
-        Label { VStack(alignment: .leading, spacing: 1) { Text(title).lineLimit(1); if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) } } } icon: { Image(systemName: icon) }.help(title)
+        Label { VStack(alignment: .leading, spacing: 1) { title(color).lineLimit(1); if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) } } } icon: { if let color { Image(systemName: icon).foregroundStyle(color) } else { Image(systemName: icon) } }.help(title)
     }
+    private func title(_ color: Color?) -> Text { color.map { Text(title).fontWeight(.semibold).foregroundStyle($0) } ?? Text(title) }
 }
 /// Title row above a table or chart that fills the window.
 struct PaneHeader<Trailing: View>: View {
