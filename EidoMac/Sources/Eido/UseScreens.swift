@@ -100,7 +100,7 @@ struct PredictScreen: View {
             if let s = store.scored {
                 // Next to the prediction, the true value is easy to compare when the file has it.
                 let truth = store.task == .clustering ? nil : store.current?.model.target
-                DataGrid(table: s.table.leading(Array(s.answers.prefix(1)) + (truth.map { [$0] } ?? []) + Array(s.answers.dropFirst())), target: truth, predicted: s.answers.first, extra: Set(s.answers.dropFirst()))
+                DataGrid(table: s.table.leading(Array(s.answers.prefix(1)) + (truth.map { [$0] } ?? []) + Array(s.answers.dropFirst())), target: truth, predicted: s.answers.first, extra: Set(s.answers.dropFirst())).id(s.id)     // a new scoring starts at the prediction again
                 Text("✦ \(s.answers.first ?? "") is the model's answer\(truth.map { s.table[$0] == nil ? "" : ", next to the true \($0) ◎ from the file" } ?? ""). An exported file keeps its own column order, with the predictions last.").font(.caption).foregroundStyle(.secondary)
             }
         }

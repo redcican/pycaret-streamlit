@@ -96,7 +96,7 @@ final class Store {
     var scored: Scored?
     /// A file with its predictions, which are the last columns.
     struct Scored: Sendable {
-        let table: EidoCore.Table, answers: [String]
+        let id = UUID(), table: EidoCore.Table, answers: [String]
         init(_ t: EidoCore.Table, inputs: Int) { table = t; answers = Array(t.names.dropFirst(inputs)) }
     }
 

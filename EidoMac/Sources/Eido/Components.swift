@@ -232,7 +232,9 @@ private struct GridView: NSViewRepresentable {
             }()
             let c = j < 0 ? nil : grid.table.columns[j], s = c?.string(row)
             // Whole numbers such as row numbers are shown in full, not rounded.
-            func text(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e15 ? Int(v).formatted() : number(v) }
+            // Tiny probabilities such as 6.2e-10 read as 0.000. Copying and exporting keep every digit.
+            let share = c.map { grid.extra.contains($0.name) && $0.name.hasPrefix("P(") } ?? false
+            func text(_ v: Double) -> String { share ? v.formatted(.number.precision(.fractionLength(3))) : v == v.rounded() && abs(v) < 1e15 ? Int(v).formatted() : number(v) }
             cell.textField?.stringValue = j < 0 ? "\(row + 1)" : s.map { c!.isNumeric ? Double($0).map(text) ?? $0 : $0 } ?? "–"
             cell.textField?.textColor = s == nil ? .tertiaryLabelColor : .labelColor
             cell.toolTip = c?.isNumeric == false ? s : nil
